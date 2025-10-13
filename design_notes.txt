@@ -1,0 +1,87 @@
+
+
+design: sample storage
+----------------------
+
+option 1: single 64KB MCU
+- Cost (2025-10, LCSC, for 30x): $0.64
+    LCSC: STC8H8K64U   ($0.63, LQFP48)
+    LCSC: STC8G2K60S4  ($0.64, LQFP48) - out of stock
+    LCSC: STC8A8K64D4  ($0.96, LQFP48) - alternate
+- Cost (2025-10, JLCPCB, for 30x/50x): $0.62
+    STC8H8K64U-45I-SOP16   ($0.36/$0.32) - likely a mistake, they make no 16-pin version
+    STC8H8K64U-45I-LQFP48  ($0.62)
+    STC8H3K64S4-45I-LQFP48 ($1.02/$0.92)
+- PRO: easier firmware (no drivers, no serial interface at all)
+- CON: hard limit of ~16 seconds (or 21 seconds in 6KHz mode) of ADPCM sounds
+- CON: depends on single IC being availiable to keep being cheap
+
+option 2: simpler 8KB CPU + 8-pin memory (512 kbit at least)
+- CPU cost (2025-10, JLCPCB, for 30x/50x): $0.28
+    STC8H1K08-36I-QFN20   ($0.28/$0.21) <- cheapest
+    STC8H1K08T-33I-QFN20  ($0.35/$0.27)
+    STC8H1K08T-33I-SOP16  ($0.34/$0.27) <- only 16 pins
+- Memory cost (2025-10, JLCPCB, for 30x): $0.13
+    P24C512-SSH-MIR 512Kbit I2C SOP-8     ($0.13)
+    P24C512B-SSH-MIR 512Kbit I2C SOP-8    ($0.17)
+    BR24G1MFJ-5AE2 1Mbit I2C SOIC-8       ($0.28)
+    ZD24C1MA-SSGMB 1Mbit I2C SOP-8-150mil ($0.34)
+    this is from "I2C EEPROM" category;
+       "SPI EEPROM" is more expensive ($0.58/mbit)
+       "NOR FLASH" has Vmax of 3.6V typ)
+- Overall: $0.51   (inluding $3/30=$0.10 loader fee)
+- PRO: unlimited maximum length, higher quality possible (if ready to pay more)
+- PRO: plenty of replacement parts
+- CON: extra firmware work to allow upload
+
+design: audio stage
+-------------------
+
+- Small speaker, PCB-mount
+    - Can leave empty footprint (or multiple), populate by hand
+    - for PC-mount speakers, the choices are 30mm, 23mm ...
+    - JLCPCB(2025-10): HDK-302008AA-5W14($0.37) - speaker with 2 wires, need glue + solder
+         "1.5W 8Ω 95dB@0.5W,10cm"
+    - JLCPCB(2025-10): 3525BOX-4Ω3W-2P1.25($0.58) - adhesive front, connector on wires. 
+         "3W 4Ω 101dB@0.1W,10cm"
+    - JLCPCB(2025-10): FUET FS3530NB0815-H7.6-R01 ($0.71) - plastic box, side-slot sound emitter
+         "2W 4Ω 86dB@1W,10cm" - low efficiency
+    - JLCPCB(2025-10): INGHAi GSPK2308P-8R0.5W ($0.60) - first PC-mount speaker, 20mm
+         "0.5W 8Ω 85dB@0.1W,10cm"  (they have 1W version too)
+              
+- Audio amp: Shenzhen Fuman FM8002A, SOP-8, $0.03   
+     - "shutdown" decreases current to Ids=4.2uA
+     - or TDSEMIC 8002A-TD, which is very similar but has Ids<1uA
+    - integrated op-amp: use resistors to set gain
+    - tons of alternatives... look for Isd, min Vcc. Look for 8002 in name, or NS4890C
+- Audio amp: Shenzhen Fuman Elec TC2018, ESOP-8, $0.04
+    - switchable: class AB/class D
+    - "shutdown" decreases current to 1uA (max)
+    - gain set by input resistor (which muste be in ~200K for 2x gain, 100K for 1x gain)
+- Auido amp: LM386 - skip, single-ended output, too quiet when fed with 4V
+- Have audio board from keyestudio:
+    - resistor: 306E volume control (10K, through-hole, nice handle)
+    - audio amp: 8002B 
+    - speaker: unknown, PC-mount with 30-mm dia, 12mm pin spacing
+    - two resistors, 3 capacitors
+
+------------
+design: volume control
+
+- Volume control: 10K resistor (prices JCLPCB 2025-10, for 30x)
+    - through-hole: WH06-2C-103(10K)   ($0.06)
+    - SMD: JER33X-1-14(10K)            ($0.08) - frame-less SMD
+    - SMD: BOURNS 3314J-1-103E         ($0.38) - the other cheapest SMD fully enclosed
+    - might want to go through-hole on this one...
+
+
+First tried through-hole, low cost potentiometer
+
+Footprint: Potentiometer_THT:Potentiometer_Piher_PT-6-V_Vertical   (likely wrong)
+desc: RM065-103 100mW 10kΩ 50V ±25% 插件,7.3x6.4mm Potentiometers, Variable Resistors ROHS
+LCSC: C5205021
+costs extra $0.50 ($3.50 "hand soldering labor fee" added, $3.00 "extended fee" disappears)
+   (also "manual assembly" appears, but "SMT Assembly" is decreased by same amout)
+   PCBA went $32.48 -> $32.98 
+
+Went back because it was extremely large and ugly in 3D view
