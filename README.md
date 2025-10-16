@@ -11,9 +11,25 @@ Audio amp also requires volume regulator
 Order notes 2025-10-13:
 - ordered 5x, prototype.
 - did not mount 0.100 connectors to save cost
-- $27.52 total (green, lead-free)
-  - $3.10 PCB, $32.48 assembly: $15.00 extended part fee (5x), $??? parts
+- $35.58 total (green, lead-free)
+  - $3.10 PCB, $32.48 assembly: $15.00 extended part fee (5x), $6.25 parts (estimated)
 - Final price: $31.75 (+$3.30 shipping, +$1.87 tax, -$9.00 SMT coupon)
+- Cancelled due to problem
+
+A problem:
+- U2, C42421786, "0.1% 1-Channel 1.5W×1@8Ω 2mA 3V~6V 80dB Class AB Differential SOP-8 Audio Amplifiers ROHS"
+  is SOP-8 package, but the footprint is Package_SO:SOIC-8_5.3x5.3mm_P1.27mm
+  Replaced footprint with Package_SO:SOIC-8_3.9x4.9mm_P1.27mm
+Replaced with:
+  C517270, LPA8003S, "-68dB 0.123% 1-Channel 1.8W×1@8Ω 2.5V~5.5V 3mA SOIC-8 Audio Amplifiers ROHS"
+  Isd=0.1uA min, 2uA "typ" - more than MCU, but this is not supposed to be low-power device anyway..
+
+Order notes 2025-10-15:
+- ordered 5x, prototype.
+- did not mount 0.100 connectors to save cost
+- $35.57 total (green, lead-free)
+  - $3.10 PCB, $32.47 assembly: $15.00 extended part fee (5x), $6.43 parts
+- Final price: $31.74 (+$3.30 shipping, +$1.87 tax, -$9.00 SMT coupon)
 
 
 
