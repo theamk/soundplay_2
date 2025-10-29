@@ -18,7 +18,7 @@ Soundplay2 board
 pinout:
   P1.0 audio out
   P1.2 red LED (to GND)
-  P1.3 EEPROM WP
+  P1.3 EEPROM WP    (BR24G1MF)
   P1.4 EEPROM SDA
   P1.5 EEPROM SCL
 
@@ -38,7 +38,7 @@ pinout:
 uint16_t voice_pos = 0;
 
 __CODE uint8_t voice_bulk[] = {
-//xxd -i < sounds/cat-meow-401729.vox >| src/sound.inc        
+//xxd -i < sounds/cat-meow-401729.vox >| src/sound.inc
 #include "sound.inc"
 };
 
@@ -50,11 +50,12 @@ uint16_t voice_size = sizeof(voice_bulk) - 1;
 
 uint16_t delay_samples = 0;
 
+#include <stdio.h>
 
-void PWM_Init()
-{
+
+void PWM_Init() {
     // Set GPIO pins output mode P10 -> PWMA.1P
-    GPIO_P1_SetMode(GPIO_Pin_0, GPIO_Mode_Output_PP);   
+    GPIO_P1_SetMode(GPIO_Pin_0, GPIO_Mode_Output_PP);
     // Turn off PWMA.1 before change its mode
     PWMA_PWM1_SetPortState(HAL_State_OFF);
     PWMA_PWM1N_SetPortState(HAL_State_OFF);
@@ -86,14 +87,54 @@ void PWM_Init()
     PWMA_SetCounterState(HAL_State_ON);
 }
 
-void Timer0_Init()
-{
+void Timer0_Init() {
     TIM_Timer0_Config(HAL_State_ON, TIM_TimerMode_16BitAuto, 8000);
     EXTI_Timer0_SetIntState(HAL_State_ON);
     EXTI_Timer0_SetIntPriority(EXTI_IntPriority_High);
     EXTI_Global_SetIntState(HAL_State_ON);
     TIM_Timer0_SetRunState(HAL_State_ON);
 }
+
+
+// Diagnostic function
+void i2c_scan() {
+  printf("I2C scan start\n");
+  uint8_t found = 0;
+  for (uint8_t i=0; i<0xFE; i += 2) {
+    SFRX_ON();
+    I2C_MasterStart();
+    I2C_MasterSendData(i);
+    I2C_MasterRxAck();
+    uint8_t ack = I2CMSST & (1<<1); // MSACKI
+    I2C_MasterStop();
+    SFRX_OFF();
+
+    if (ack == 0) {
+      printf("Found: 0x%X\n", i);
+      found++;
+    }
+  }
+  printf("Total found: %d\n", found);
+}
+
+#define EEPROM_ADDR  0xA0
+
+void EEPROM_Init() {
+  GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP); // WP
+  GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); // SDA
+  GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); // SCL
+  P13 = 0; // write protect enabled
+  I2C_SetWorkMode(I2C_WorkMode_Master);
+  I2C_SetClockPrescaler(0x20); // I2C clock = FOSC / 2 / (__prescaler__ * 2 + 4)
+  I2C_SetPort(I2C_AlterPort_P15_P14);
+  I2C_SetEnabled(HAL_State_ON);
+
+  while (1) {
+    i2c_scan();
+    SYS_Delay(1000);
+  }
+}
+
 
 
 uint8_t dc8;
@@ -107,17 +148,17 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
         if (dc8 > 0x80) { dc8--; };
         if (dc8 < 0x80) { dc8++; };
       }
-      PWMA_PWM1_SetCaptureCompareValue(dc8);
+      PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
       return;
     }
-    
+
     //dc8 = voice_bulk[voice_pos++] + 128;
     int16_t dc16 = vox_adpcm_decode(voice_bulk[voice_pos]);
     if (vox_adpcm_should_advance()) { voice_pos++; }
-    
+
     dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits
-    PWMA_PWM1_SetCaptureCompareValue(dc8);
-    
+    PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
+
     if (voice_pos == voice_size) {
       voice_pos = 0;
       vox_adpcm_init();
@@ -134,10 +175,13 @@ void main(void)
 
   //while (1) { LED = !LED; SYS_Delay(500); }
 
+  UART1_Config8bitUart(UART1_BaudSource_Timer1, HAL_State_ON, 115200);
+  EEPROM_Init();
+
   PWM_Init();
   Timer0_Init();
   vox_adpcm_init();
   AMP_OFF = 0;  // enable amp
-  
+
   while(1);
 }
