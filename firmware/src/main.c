@@ -128,11 +128,7 @@ void EEPROM_Init() {
   I2C_SetClockPrescaler(0x20); // I2C clock = FOSC / 2 / (__prescaler__ * 2 + 4)
   I2C_SetPort(I2C_AlterPort_P15_P14);
   I2C_SetEnabled(HAL_State_ON);
-
-  while (1) {
-    i2c_scan();
-    SYS_Delay(1000);
-  }
+  //while (1) { i2c_scan(); SYS_Delay(1000);  }
 }
 
 
@@ -167,21 +163,81 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
     }
 }
 
+void GPIO_Init() {
+  GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP); // LED
+  GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); // AMP_OFF
+  AMP_OFF = 1; // turn on amp
+  LED = 1; // blink on boot
+}
+
+
+__CODE const uint8_t serial_unlock[] = "\nUNLOCK!";
+
+void MaybeCheckUpload() {
+  printf("\n\n[[theamk-soundplay2-v1-upload-ready]]\n");
+  uint16_t timeout = 1000; // 1000 is ~63mS
+  uint8_t timeout2 = 0;
+  uint8_t unlock_pos = 0;
+  uint8_t rx_count = 0;
+  while (1) {
+    if (!RI) {
+      if (--timeout2 == 0) {
+        if (--timeout == 0) { break; }
+      }
+      continue;
+    }    
+    UART1_ClearRxInterrupt(); // Got a byte!
+    uint8_t c = SBUF;
+    rx_count++;
+    if (c == serial_unlock[unlock_pos]) {
+      unlock_pos++;
+      if (unlock_pos == (sizeof(serial_unlock) - 1)) { break; }  // unlocked!
+    } else {
+      // invalid char, reset
+      unlock_pos = (c == serial_unlock[0]) ? 1 : 0;
+    }
+    // do not reset timeout
+  }
+  if (unlock_pos != (sizeof(serial_unlock) - 1)) {
+    printf("[timed out %d/%d]\n", unlock_pos, rx_count);
+    return;
+  }
+  printf("[UNLOCKED]\n");
+  while (1) {
+    printf("[IDLE]\n");
+    SYS_Delay(1000);
+  }  
+}
+
 void main(void)
 {
   //SYS_SetClock();
-  GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP); // LED
-  GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); // AMP_OFF
-
+  GPIO_Init();
   //while (1) { LED = !LED; SYS_Delay(500); }
-
   UART1_Config8bitUart(UART1_BaudSource_Timer1, HAL_State_ON, 115200);
+  UART1_SetRxState(HAL_State_ON);  
   EEPROM_Init();
 
-  PWM_Init();
-  Timer0_Init();
-  vox_adpcm_init();
-  AMP_OFF = 0;  // enable amp
-
-  while(1);
+  uint8_t playing = 0;
+  
+  while (1) {
+    MaybeCheckUpload();
+    if (!playing) {
+      playing = 1;
+      PWM_Init();
+      Timer0_Init();
+      vox_adpcm_init();
+      AMP_OFF = 0;  // enable amp
+    }
+    
+    while(1) {
+      // Do we want to enter serial upload mode?
+      if (RI) {
+        UART1_ClearRxInterrupt(); // Got a byte!     
+        if (SBUF == '\n') break;
+      }
+    }
+    // TODO: stop sound play here
+  }
+  
 }

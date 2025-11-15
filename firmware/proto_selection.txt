@@ -1,0 +1,211 @@
+CPU has 1.25KB of RAM, so 1K buffer is unreasonable.
+
+EEPROM used has internal buffer of 64 (<128KB) or 256 (128KB) bytes,
+and needs up to 5mS to write each page. If speed is more than 128_000 baud (small)
+or 256_000 baud (large), then we may need to slow down the transfer.
+
+Idea: use standard x/y/zmodem protocol so people without Python tool can use it
+(and on linux, let's focus on "lrzsz" and serial console)
+Note: "sz" from lrzsz package do not set up serial port at all, they expect
+caller to open and configure it. this answer says to script "cu" for this:
+https://unix.stackexchange.com/questions/239425/send-a-file-over-serial-port-with-xmodem-protocol
+
+
+Protocols Considered:
+- XMODEM
+     128 bytes buffer (fits in RAM)
+    - No escaping (meaning no cancel mid-block)
+    - No file name (means no way to resume uploads or upload starting from middle)
+    - No file size (files are padded with 0x1A up to the end of block)
+    - 1 byte checksum (unreliable), but XMODEM-CRC has 16-bit one (selected by receiver)
+    - receiver starts first, when 'C' is received (send 'C' on boot?)
+- YMODEM
+    - adds filename/length, always uses 16-bit checksum
+- ZMODEM
+    - has tons of commands - receiver can negotiate a lot
+
+
+xmodem seems the best - in our case, having some padding at the end is actually not that bad.
+
+xmodem reference: see "Chapter 6" in
+https://techheap.packetizer.com/communications/modems/xmodem-ymodem_reference.html
+
+
+========================
+example SX transfer in "16-bin checksum" mode (rx had -c arg), tracing sx:
+
+read(3, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\20t\2\0\0\0\0\0"..., 832) = 832
+read(3, "# Locale name alias data base.\n#"..., 4096) = 2996
+read(3, "", 4096)                       = 0
+write(2, "Sending /etc/hostname, 0 blocks:"..., 33) = 33
+write(2, "Give your local XMODEM receive c"..., 43) = 43
+write(2, "\r\n", 2)                     = 2
+
+# receiver sends "C"/0x43 to enable 16-bit checksum (other option is \x25 for 8-bit checksum)
+read(0, "C", 128)                       = 1
+ | 00000  43                                                C                |
+# sender reads input block
+read(3, "zbox\n", 128)                  = 5
+# sender writes block, with 3-byte prefix, 2-byte suffix, 128 byte padding
+# prefix: STX(0x01), BLOCK(1), 255-BLOCK(0xFE)
+write(1, "\1\1\376zbox\n\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32"..., 133) = 133
+ | 00000  01 01 fe 7a 62 6f 78 0a  1a 1a 1a 1a 1a 1a 1a 1a  ...zbox......... |
+ | 00010  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00020  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00030  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00040  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00050  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00060  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00070  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00080  1a 1a 1a b5 b4                                    .....            |
+# receiver gets "ack" command
+read(0, "\6", 128)                      = 1
+ | 00000  06                                                .                |
+# receiver finds out the input file has closed
+read(3, "", 128)                        = 0
+# receiver sends EOT
+write(1, "\4", 1)                       = 1
+ | 00000  04                                                .                |
+# EOT is ack'd 
+read(0, "\6", 128)                      = 1
+ | 00000  06                                                .                |
+write(2, "\r", 1)                       = 1
+read(3, "# /etc/nsswitch.conf\n#\n# Example"..., 4096) = 558
+read(3, "", 4096)                       = 0
+read(3, "root:x:0:0:root:/root:/bin/bash\n"..., 4096) = 2356
+read(3, "TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\6\0\0\0\6\0\0\0\0"..., 4096) = 3552
+read(3, "TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\6\0\0\0\6\0\0\0\0"..., 4096) = 2260
+write(2, "\r\n", 2)                     = 2
+write(2, "Transfer complete\n", 18)     = 18
++++ exited with 0 +++
+
+    
+===================================
+sample ymodem session
+$ nc -v -l -p 9999 | strace -e trace=read,write  -o /dev/pts/6 --read=0 --write=1 sb -v /etc/hostname | (sleep 2 && cd /tmp && rm -f hostname && rb -v) | (sleep 1; nc -q 2 -v localhost 9999)
+
+read(3, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\20t\2\0\0\0\0\0"..., 832) = 832
+read(3, "# Locale name alias data base.\n#"..., 4096) = 2996
+read(3, "", 4096)                       = 0
+# same "C" as xmodem to start TX
+read(0, "C", 128)                       = 1
+ | 00000  43                                                C                |
+write(2, "Sending: hostname\n", 18)     = 18
+# send "block 0" with filename and size
+write(1, "\1\0\377hostname\0005 15040765417 100644"..., 133) = 133
+ | 00000  01 00 ff 68 6f 73 74 6e  61 6d 65 00 35 20 31 35  ...hostname.5 15 |
+ | 00010  30 34 30 37 36 35 34 31  37 20 31 30 30 36 34 34  040765417 100644 |
+ | 00020  20 30 20 31 20 35 00 00  00 00 00 00 00 00 00 00   0 1 5.......... |
+ | 00030  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00040  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00050  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00060  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00070  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00080  00 00 01 c0 94                                    .....            |
+# ac
+read(0, "\6C", 128)                     = 2
+ | 00000  06 43                                             .C               |
+read(3, "zbox\n", 128)                  = 5
+write(1, "\1\1\376zbox\n\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32\32"..., 133) = 133
+ | 00000  01 01 fe 7a 62 6f 78 0a  1a 1a 1a 1a 1a 1a 1a 1a  ...zbox......... |
+ | 00010  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00020  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00030  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00040  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00050  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00060  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00070  1a 1a 1a 1a 1a 1a 1a 1a  1a 1a 1a 1a 1a 1a 1a 1a  ................ |
+ | 00080  1a 1a 1a b5 b4                                    .....            |
+read(0, "\6", 128)                      = 1
+ | 00000  06                                                .                |
+read(3, "", 128)                        = 0
+write(1, "\4", 1)                       = 1
+ | 00000  04                                                .                |
+read(0, "\6", 128)                      = 1
+ | 00000  06                                                .                |
+write(2, "\r", 1)                       = 1
+read(3, "# /etc/nsswitch.conf\n#\n# Example"..., 4096) = 558
+read(3, "", 4096)                       = 0
+read(3, "root:x:0:0:root:/root:/bin/bash\n"..., 4096) = 2356
+read(3, "TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\6\0\0\0\6\0\0\0\0"..., 4096) = 3552
+read(3, "TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\6\0\0\0\6\0\0\0\0"..., 4096) = 2260
+read(0, "C", 128)                       = 1
+ | 00000  43                                                C                |
+write(2, "Sending: \n", 10)             = 10
+write(1, "\1\0\377\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"..., 133) = 133
+ | 00000  01 00 ff 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00010  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00020  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00030  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00040  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00050  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00060  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00070  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  ................ |
+ | 00080  00 00 01 10 21                                    ....!            |
+read(0, "\6", 128)                      = 1
+ | 00000  06                                                .                |
+write(2, "\r\n", 2)                     = 2
+write(2, "Transfer complete\n", 18)     = 18
++++ exited with 0 +++
+
+=============================
+z-modem protocol
+
+$ nc -v -l -p 9999 | strace -e trace=read,write --read=0 --write=1 sz -v /etc/hostname | (sleep 2 && cd /tmp && rm -f hostname && rz -v) | (sleep 1; nc -q 2 -v localhost 9999)
+listening on [any] 9999 ...
+read(3, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\20t\2\0\0\0\0\0"..., 832) = 832
+read(3, "# Locale name alias data base.\n#"..., 4096) = 2996
+read(3, "", 4096)                       = 0
+write(1, "rz\r", 3)                     = 3
+ | 00000  72 7a 0d                                          rz.              |
+write(1, "**\30B00000000000000\r\212\21", 21) = 21
+ | 00000  2a 2a 18 42 30 30 30 30  30 30 30 30 30 30 30 30  **.B000000000000 |
+ | 00010  30 30 0d 8a 11                                    00...            |
+read(0, localhost [127.0.0.1] 9999 (?) open
+connect to [127.0.0.1] from localhost [127.0.0.1] 59230
+rz waiting to receive."**\30B0100000023be50\r\212\21**\30B0100000"..., 128) = 42
+ | 00000  2a 2a 18 42 30 31 30 30  30 30 30 30 32 33 62 65  **.B0100000023be |
+ | 00010  35 30 0d 8a 11 2a 2a 18  42 30 31 30 30 30 30 30  50...**.B0100000 |
+ | 00020  30 32 33 62 65 35 30 0d  8a 11                    023be50...       |
+write(2, "Sending: hostname\n", 18Sending: hostname
+)     = 18
+write(1, "*\30C\4\0\0\0\0\335Q\2423", 12) = 12
+ | 00000  2a 18 43 04 00 00 00 00  dd 51 a2 33              *.C......Q.3     |
+write(1, "hostname\0005 15040765417 100644 0 "..., 43) = 43
+ | 00000  68 6f 73 74 6e 61 6d 65  00 35 20 31 35 30 34 30  hostname.5 15040 |
+ | 00010  37 36 35 34 31 37 20 31  30 30 36 34 34 20 30 20  765417 100644 0  |
+ | 00020  31 20 35 00 18 6b 58 25  d8 b9 11                 1 5..kX%...      |
+Receiving: hostname
+read(0, "**\30B0900000000a87c\r\212\21", 128) = 21
+ | 00000  2a 2a 18 42 30 39 30 30  30 30 30 30 30 30 61 38  **.B0900000000a8 |
+ | 00010  37 63 0d 8a 11                                    7c...            |
+write(1, "*\30C\n\0\0\0\0\274\357\222\214zbox\n\30htt\250x", 23) = 23
+ | 00000  2a 18 43 0a 00 00 00 00  bc ef 92 8c 7a 62 6f 78  *.C.........zbox |
+ | 00010  0a 18 68 74 74 a8 78                              ..htt.x          |
+write(1, "*\30C\v\5\0\0\0>6,\206", 12)  = 12
+ | 00000  2a 18 43 0b 05 00 00 00  3e 36 2c 86              *.C.....>6,.     |
+read(0, "**\30B0100000023be50\r\212\21", 128) = 21
+ | 00000  2a 2a 18 42 30 31 30 30  30 30 30 30 32 33 62 65  **.B0100000023be |
+ | 00010  35 30 0d 8a 11                                    50...            |
+read(3, "# /etc/nsswitch.conf\n#\n# Example"..., 4096) = 558
+read(3, "", 4096)                       = 0
+read(3, "root:x:0:0:root:/root:/bin/bash\n"..., 4096) = 2356
+read(3, "TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\6\0\0\0\6\0\0\0\0"..., 4096) = 3552
+read(3, "TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\6\0\0\0\6\0\0\0\0"..., 4096) = 2260
+)                       = 1
+write(1, "**\30B0800000000022d\r\212", 20) = 20
+ | 00000  2a 2a 18 42 30 38 30 30  30 30 30 30 30 30 30 32  **.B080000000002 |
+ | 00010  32 64 0d 8a                                       2d..             |
+read(0, "**\30B0800000000022d\r\212", 128) = 20
+ | 00000  2a 2a 18 42 30 38 30 30  30 30 30 30 30 30 30 32  **.B080000000002 |
+ | 00010  32 64 0d 8a                                       2d..             |
+write(1, "OO", 2)                       = 2
+
+ | 00000  4f 4f                                             OO               |
+Transfer complete
+write(2, "\r\n", 2
+)                     = 2
+write(2, "Transfer complete\n", 18Transfer complete
+)     = 18
++++ exited with 0 +++
+
