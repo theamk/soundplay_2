@@ -8,7 +8,7 @@ run:
 pio run -t upload
 ```
 if the adapter does not have auto-reset, manually power-cycle the device
-(or connect the clamp.programming probe)
+(or connect the clamp/programming probe)
 
 
 Upload protocols
