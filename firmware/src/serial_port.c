@@ -1,21 +1,44 @@
 #include "fw_hal.h"
-#include <stdio.h>
 
 #include "common.h"
 
-__CODE const uint8_t serial_unlock[] = "\nUNLOCK!";
+#include <stdio.h>
 
-//INTERRUPT(UART1_Routine, EXTI_VectUART1)
-  
+// binary protocol:
+// PC sends fixed 10-byte packet: \xC7 CMD LEN1 LEN2 | OFFS1 OFFS2 OFFS3 OFFS4 | CRC1 CRC2
+// Commands: see CMD_ constants below
+//    0 = no-op
+//    1 = write EEPROM  (followed by LEN1 bytes + 2 CRC over data)
+//    2 = read EEPROM
+//    3 = calculate CRC32 over EEPROM data
+// Device responds with 6 bytes : \xC8 STATUS VAR1 VAR2 CRC1 CRC2
+// Status: see ERR_ constants
 
-void UART1_Init() {  
+#define ERR_OK           0
+#define ERR_NO_DATA      1    // timeout _and_ no data received
+#define ERR_RX_TIMEOUT   2    // timeout after some data received
+#define ERR_BAD_CKSUM    3
+#define ERR_BAD_MAGIC    4
+#define ERR_UNK_COMMAND  5
+#define ERR_TOO_BIG      6
+
+#define CMD_PING         0    // send back "len" argument
+#define CMD_WRITE_MEM    1    // must followed by LEN bytes, followed by 2-byte CRC
+#define CMD_READ_MEM     2    // right after response, will send out LEN bytes and a 2-byte CRC
+#define CMD_CALC_CRC     3
+
+// 1000 is ~63mS
+#define RX_TIMEOUT      1000
+
+void UART1_Init() {
   UART1_Config8bitUart(UART1_BaudSource_Timer1, HAL_State_ON, 115200);
   UART1_SetRxState(HAL_State_ON);
-  EXTI_UART1_SetIntState(HAL_State_ON);
 }
 
-void MaybeCheckUpload() {
-  printf("\n\n[[theamk-soundplay2-v1-upload-ready]]\n");
+__CODE const uint8_t serial_unlock[] = "\nUNLOCK!";
+
+// Receive initial unlock sequence, ignoring any junk
+static uint8_t check_for_unlock_with_timeout() {
   uint16_t timeout = 1000; // 1000 is ~63mS
   uint8_t timeout2 = 0;
   uint8_t unlock_pos = 0;
@@ -26,7 +49,7 @@ void MaybeCheckUpload() {
         if (--timeout == 0) { break; }
       }
       continue;
-    }    
+    }
     UART1_ClearRxInterrupt(); // Got a byte!
     uint8_t c = SBUF;
     rx_count++;
@@ -41,12 +64,104 @@ void MaybeCheckUpload() {
   }
   if (unlock_pos != (sizeof(serial_unlock) - 1)) {
     printf("[timed out %d/%d]\n", unlock_pos, rx_count);
+    return 0;
+  }
+  return 1;
+}
+
+
+// Compute 16-bin CRC-CCITT checksum (a.k.a CRC-16/MCRF4XX on https://crccalc.com/)
+// Update "crc_val" global variable
+// source: https://www.reddit.com/r/embedded/comments/1acoobg/crc16_again_with_a_little_gift_for_you_all/
+static __data uint16_t crc16;
+static void crc16_update(uint8_t data) {
+  data ^= crc16 & 0xff;
+  data ^= data << 4;
+  crc16 = (((uint16_t)data << 8) | ((crc16 >> 8) & 0xff)) ^ (uint8_t)(data >> 4) ^ ((uint16_t)data << 3);
+}
+
+
+// Receive binary buffer of fixed length, with checksum (which is not included in len)
+// stores into "buffer" array
+// Return 0 on success, non-zero on error
+static uint8_t rx_buffer(uint16_t len) {
+  uint16_t pos = 0;
+  uint16_t timeout = RX_TIMEOUT;
+  uint8_t timeout2 = 0;
+  crc16 = 0xFFFF;
+  uint8_t crc1 = 0;
+
+  while (1) {
+    if (!RI) {
+      if (--timeout2 == 0) {
+        if (--timeout == 0) {
+          return pos ? ERR_RX_TIMEOUT : ERR_NO_DATA;
+        }
+      }
+      continue;
+    }
+
+    UART1_ClearRxInterrupt(); // Got a byte!
+    uint8_t c = SBUF;
+    if (pos < len) {
+      buffer[pos] = c;
+      crc16_update(c);
+    } else if (pos == len) { // first byte of checksum
+      crc1 = c;
+    } else { // pos == maxlen + 1 or more, 2nd byte of checksum
+      return (crc16 == (((uint16_t)c << 8) | crc1)) ? ERR_OK : ERR_BAD_CKSUM;
+    }
+    pos++;
+  }
+}
+
+
+static void send_response(uint8_t err, uint16_t val) {
+  crc16 = 0xFFFF;
+  UART1_TxChar(0xC8); crc16_update(0xC8);
+  UART1_TxChar(err); crc16_update(err);
+  UART1_TxChar(val & 0xFF); crc16_update(val & 0xFF);
+  UART1_TxChar(val >> 8); crc16_update(val >> 8);
+  UART1_TxChar(crc16 & 0xFF);
+  UART1_TxChar(crc16 >> 8);
+}
+
+void MaybeCheckUpload() {
+  printf("\n\n[[theamk-soundplay2-v1-ready eeprom_size=0x%X eeprom_page=0x%X]]\n",
+         EEPROM_SIZE_KB, EEPROM_PAGE);
+  if (!check_for_unlock_with_timeout()) {
     return;
   }
-  printf("[UNLOCKED]\n");
-  
+  UART1_TxString("[UNLOCKED]\n");
+
   while (1) {
-    printf("[IDLE]\n");
-    SYS_Delay(1000);
-  }  
+    LED = !LED; // blink LED at each command
+    uint8_t err = rx_buffer(8);
+    if (err == ERR_NO_DATA) {
+      // idle
+      continue;
+    }
+    if (buffer[0] != 0xC7) {
+      send_response(ERR_BAD_MAGIC, buffer[0]);
+      continue;
+    }
+    if (err) { // failed to rx
+      send_response(err, crc16);
+      continue;
+    }
+    uint8_t command = buffer[1];
+    uint16_t len = *(__xdata uint16_t*)(buffer + 2);
+    uint32_t size = *(__xdata uint32_t*)(buffer + 4);
+
+    switch (command) {
+    case CMD_PING:
+      send_response(ERR_OK, len);
+      break;
+    default:
+      send_response(ERR_UNK_COMMAND, command);
+    }
+
+    //uint16_t len = rx_line();
+    //printf("BAD COMMAND\n");
+  };
 }
