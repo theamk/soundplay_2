@@ -42,8 +42,8 @@ uint16_t voice_pos = 0;
 
 __CODE uint8_t voice_bulk[] = {
 //xxd -i < sounds/cat-meow-401729.vox >| src/sound.inc
-#include "sound.inc"
-  //0
+//#include "sound.inc"
+  0
 };
 
 #define AMP_OFF   P37
