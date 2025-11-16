@@ -17,13 +17,15 @@ void MaybeCheckUpload();
 #define EEPROM_ADDR    0xA0
 
 void EEPROM_Init();
+void EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len);
+uint8_t EEPROM_write(uint32_t offset, uint8_t* buffer, uint16_t len);
 
 // **** common stuff ****
 
 #define LED       P12
 
 // A shared buffer (between serial port and music). Saves memory, and we only do one thing at a time.
-#define BUFFER_SIZE  260
+#define BUFFER_SIZE  256
 extern __xdata uint8_t buffer[BUFFER_SIZE];
 
 #endif

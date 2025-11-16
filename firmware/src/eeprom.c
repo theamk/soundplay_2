@@ -27,10 +27,28 @@ void EEPROM_Init() {
   GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP); // WP
   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); // SDA
   GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); // SCL
-  P13 = 0; // write protect enabled
+  P13 = 1; // write protect: write disabled
   I2C_SetWorkMode(I2C_WorkMode_Master);
   I2C_SetClockPrescaler(0x20); // I2C clock = FOSC / 2 / (__prescaler__ * 2 + 4)
   I2C_SetPort(I2C_AlterPort_P15_P14);
   I2C_SetEnabled(HAL_State_ON);
   //while (1) { i2c_scan(); SYS_Delay(1000);  }
+
+  // TODO: looks like WP is not working (writing always enabled), debug this
+
+}
+
+void EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len) {
+  // eeproms >64KB appear as multiple I2C devices
+  I2C_Read16BitAddr(EEPROM_ADDR + 2 * ((offset >> 16) & 0xff), offset & 0xffff, buffer, len);
+}
+
+// return 0 on success, non-zero on error
+uint8_t EEPROM_write(uint32_t offset, uint8_t* buffer, uint16_t len) {
+  P13 = 0; // enable writes
+  I2C_Write16BitAddr(EEPROM_ADDR + 2 * ((offset >> 16) & 0xff), offset & 0xffff, buffer, len);
+  P13 = 1; // disable writes
+  // TODO: use better function which ensures that data was ack'ed
+  // TODO: check for done-ness (poll device select)
+  return 0;
 }

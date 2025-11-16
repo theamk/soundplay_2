@@ -29,13 +29,14 @@ ERROR_CODES = {
     4: 'BAD_MAGIC',
     5: 'UNK_COMMAND',
     6: 'TOO_BIG',
+    7: 'FAILED',
 }
 
 CMD_PING = 0
 CMD_WRITE_MEM = 1
 CMD_READ_MEM = 2
 CMD_CALC_CRC = 3
-
+CMD_CALC_CRC256 = 4
 
 def crc16_mcrf(byte_list, start=0xFFFF):
     """Calculate CRC-16/MCRF4XX on https://crccalc.com/)
@@ -50,24 +51,29 @@ def crc16_mcrf(byte_list, start=0xFFFF):
 
 assert crc16_mcrf(b'\xc8\x03\x77\xd8') == 0xd54d, '%X' % crc16_mcrf(b'\xc8\x03\x77\xd8')
 
-
-def send_command_nofail(st, command, size=0, offs=0):
+def send_command_nofail(st, command, size=0, offset=0, extra_data=None):
     """Send (command, size, offs) command to device.
     Returns (err, value) pair, where "err" is None if no error
     """
-    st.timeout = 0.5
+    st.timeout = 3
 
-    b = struct.pack('<BBHI', 0xC7, command, size, offs)
+    b = struct.pack('<BBHI', 0xC7, command, size, offset)
     b += struct.pack('<H', crc16_mcrf(b))
-    logging.debug('TX command: (%d, 0x%X, 0x%X): %s' % (
-        command, size, offs, binascii.b2a_hex(b, sep=' ').decode()))
+    b_text = binascii.b2a_hex(b, sep=' ').decode()
+
+    if extra_data:
+        b += extra_data + struct.pack('<H', crc16_mcrf(extra_data))
+
+    logging.debug('TX command: (%d, 0x%X, 0x%X): %s%s' % (
+        command, size, offset, b_text,
+        f' + {len(extra_data)} bytes of extra_data' if extra_data else ''))
     st.write(b)
 
     resp = st.read(6)
     resp_text = binascii.b2a_hex(resp, sep=' ').decode()
     if len(resp) < 6:
         logging.debug(f'RX response: timeout, {resp_text}')
-        return ('RX-TIMEOUT', resp_text)
+        return ('RX-TIMEOUT', len(resp))
 
     magic, err, val, crc = struct.unpack('<BBHH', resp)
     crc_calc = crc16_mcrf(resp[:-2])
@@ -84,18 +90,18 @@ def send_command_nofail(st, command, size=0, offs=0):
     logging.debug(f'RX response: success, val 0x{val:04X}')
     return (None, val)
 
-def send_command(st, command, size=0, offs=0):
+def send_command(st, command, size=0, offset=0, extra_data=None):
     """Send command, retrying as needed, raising exception on failure
     Return response value"""
     while True:
-        err, val = send_command_nofail(st, command, size=size, offs=offs)
+        err, val = send_command_nofail(st, command, size=size, offset=offset, extra_data=extra_data)
         if not err:
             return val
 
         # TODO handle retry here. don't forget to flush buffer!
 
         raise Exception(
-            f'Error from sending command ({command}, 0x{size:X}, 0x{offs:X}): {err} (0x{val:X})')
+            f'Remote error from command ({command}, 0x{size:X}, 0x{offset:X}): {err} (0x{val:X})')
 
 
 def cycle_and_unlock_device(st):
@@ -137,26 +143,147 @@ def cycle_and_unlock_device(st):
     return dict(eeprom_size=int(mm.group(1), 16), eeprom_page=int(mm.group(2), 16))
 
 
+def download_data_block(st, size, offset):
+    send_command(st, CMD_READ_MEM, size=size, offset=offset)
+    # Command got ack'ed. Read data.
+
+    resp = b''
+    st.timeout = 1
+
+    while len(resp) < (size + 2):
+        to_read = min(2048, size + 2 - len(resp))
+        block = st.read(to_read)
+        logging.debug(f'download got block, {to_read=}, len={len(block)}, prev={len(resp)}')
+        if not block:
+            raise Exception(f'read_data response: timeout, {offset=}, {size=}, so_far={len(resp)}')
+        resp += block
+
+    crc, = struct.unpack('<H', resp[-2:])
+    crc_calc = crc16_mcrf(resp[:-2])
+    if crc != crc_calc:
+        ensure_stream_empty(st)
+        # TODO should retry here
+        resp_text = '(%d)%s' % (len(resp), binascii.b2a_hex(resp[:8], sep=':').decode())
+        raise Exception(f'read data bad crc: {size=}, {crc:04X}!={crc_calc:04X}, {resp_text}')
+    return resp[:-2]
+
+
+def do_download(st, args):
+    size = args.size
+    offset = args.offset
+    if size is None:
+        size = props['eeprom_size'] * 1024
+    fname = ('/dev/null' if args.name is None else
+             '(stdout)' if args.name == '-' else
+             args.name)
+
+    logging.info(f'Downloading {size} bytes at offset 0x{offset:X} to {fname!a}')
+
+    t0 = time.time()
+    data = b''
+    while len(data) < size:
+        # Download in smaller blocks so we can get CRC checks more frequently
+        data += download_data_block(st, size=min(1024, size - len(data)), offset=args.offset + len(data))
+        # TODO print progress here
+    dt = time.time() - t0
+    data = data.rstrip(b'\xff')  # Strip empty data from end
+    logging.info(f'Downloaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec), {len(data)} non-empty bytes')
+
+    if args.name == '-':
+        sys.stdout.buffer.write(data)
+    else:
+        with open(fname, 'wb') as fout:
+            fout.write(data)
+
+
+def remote_crc_calc(st, size, offset):
+    if size < 65536:
+        return send_command(st, CMD_CALC_CRC, size=size, offset=offset)
+    if size & 0xFF:
+        raise Exception(f'Invalid size for crc_calc: {size=}, {offset=}')
+    return send_command(st, CMD_CALC_CRC256, size=(size >> 8), offset=offset)
+
+
+def ensure_stream_empty(st):
+    st.timeout = 0.1
+    while True:
+        resp = st.read(64)
+        if not resp:
+            break
+        logging.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
+
+def do_upload(st, filename, props, args):
+    logger = logging.getLogger('upload')
+
+    if filename == '-':
+        data = sys.stdin.buffer.read()
+    else:
+        with open(filename, 'rb') as fin:
+            if args.size:
+                data = fin.read(args.size)
+            else:
+                data = fin.read()
+
+    size = args.size
+    if (not size) or (size == len(data)):
+        size = len(data)
+    elif size > len(data):
+        logger.info(f'Padding input file of {len(data)} bytes to {size} bytes with 0xFF')
+        data = data.ljust(size, b'\xff')
+    else:
+        logger.info(f'Truncating input file of {len(data)} bytes to {size} bytes')
+        data = data[:size]
+
+    logger.info(f'Will upload {size} bytes from {filename} at offset 0x{args.offset:X}')
+    assert len(data) == size
+
+    t0 = time.time()
+    uploaded = 0
+    while uploaded < size:
+        # Upload in required blocks
+        block_len = min(size - uploaded, props['eeprom_page'])
+        send_command(st, CMD_WRITE_MEM, size=block_len, offset=args.offset + uploaded,
+                     extra_data=data[uploaded:uploaded + block_len])
+
+        uploaded += block_len
+        # TODO print progress here
+
+    dt = time.time() - t0
+    logging.info(f'Uploaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec)')
+
+    # Give EEPROM time to finish writing, in case we want to do "check" next
+    # TODO: this should really be on firmare side.... perhaps special "write end" command?
+    time.sleep(0.01)
+
+
 def main():
     parser = argparse.ArgumentParser()
 
-    parser.add_argument('name',
+    parser.add_argument('name', nargs='?',
                         help='Filename to work on')
 
     parser.add_argument('-P', '--serial-port',
                         help='Serial port name')
     parser.add_argument('-v', '--verbose', action='store_true')
 
-    #parser.add_argument('-d', '--download', action='store_true',
-    #                    help='Read remote flash contents, save to NAME.bin')
-    parser.add_argument('-u', '--upload', action='store_true',
-                        help='Upload given file to flash')
+    udgroup = parser.add_mutually_exclusive_group()
+    udgroup.add_argument('--download', action='store_true',
+                        help='Read remote flash contents')
+    udgroup.add_argument('-u', '--upload', action='store_true',
+                         help='Upload given file to flash')
+
     parser.add_argument('-c', '--check', action='store_true',
                         help='Check given file vs flash')
 
+    parser.add_argument('--size', type=int,
+                        help='Set size (default whole flash)')
+    parser.add_argument('--offset', type=int, default=0,
+                        help='Set remote (EEPROM) offset (default 0). Does not apply to file.')
 
 
     args = parser.parse_args()
+    if args.upload and not args.name:
+        parser.error('Please specify filename for upload (or - for stdin)')
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -183,12 +310,36 @@ def main():
     value = send_command(st, CMD_PING, random_echo)
     assert value == random_echo
 
-    st.timeout = 0.1
-    while True:
-        resp = st.read(64)
-        if not resp:
-            break
-        logging.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
+    if args.download:
+        do_download(st, args)
+
+    if args.upload:
+        do_upload(st, args.name, props, args)
+
+    if args.check:
+        size = args.size
+        if size is None:
+            if not args.name:
+                parser.error('--check needs either --size or --name args')
+            size = os.path.getsize(args.name)
+
+        crc = remote_crc_calc(st, size=size, offset=args.offset)
+        maybe_empty = ''
+        if crc == crc16_mcrf([0xff] * size):
+            maybe_empty = " (IT'S EMPTY)"
+        logging.info(f'Calculated remote CRC of (0x{args.offset:X}+{size}): 0x{crc:04X}{maybe_empty}')
+        if args.name:
+            with open(args.name, 'rb') as fin:
+                file_crc = crc16_mcrf(fin.read(size))
+                if fin.read(1):
+                    logging.warning(f'Because of --size setting, not reading entire contents of {args.name!a}')
+            if file_crc != crc:
+                logging.info(f'Calculated local CRC of {args.name!a}: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
+                raise Exception('File CRC mismatch')
+            else:
+                logging.info(f'Calculated local CRC of {args.name!a}: CRC matches')
+
+    ensure_stream_empty(st)
     logging.info('Done')
 
 

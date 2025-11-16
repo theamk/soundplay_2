@@ -20,12 +20,14 @@
 #define ERR_BAD_CKSUM    3
 #define ERR_BAD_MAGIC    4
 #define ERR_UNK_COMMAND  5
-#define ERR_TOO_BIG      6
+#define ERR_TOO_BIG      6    // "len" too big
+#define ERR_FAILED       7    // command failed
 
 #define CMD_PING         0    // send back "len" argument
 #define CMD_WRITE_MEM    1    // must followed by LEN bytes, followed by 2-byte CRC
 #define CMD_READ_MEM     2    // right after response, will send out LEN bytes and a 2-byte CRC
-#define CMD_CALC_CRC     3
+#define CMD_CALC_CRC     3    // calculate CRC
+#define CMD_CALC_CRC256  4    // calculate CRC over large regions (len is multiplied by 256)
 
 // 1000 is ~63mS
 #define RX_TIMEOUT      1000
@@ -151,17 +153,65 @@ void MaybeCheckUpload() {
     }
     uint8_t command = buffer[1];
     uint16_t len = *(__xdata uint16_t*)(buffer + 2);
-    uint32_t size = *(__xdata uint32_t*)(buffer + 4);
+    uint32_t offset = *(__xdata uint32_t*)(buffer + 4);
 
     switch (command) {
     case CMD_PING:
       send_response(ERR_OK, len);
       break;
+    case CMD_WRITE_MEM: {
+      if (len > BUFFER_SIZE) {
+        send_response(ERR_TOO_BIG, len);
+        break;
+      }
+      uint8_t err = rx_buffer(len);
+      if (err) {
+        send_response(err, 0x1000);
+        break;
+      }
+      uint8_t result = EEPROM_write(offset, buffer, len);
+      if (result) {
+        send_response(ERR_FAILED, result);
+        break;
+      }
+      send_response(ERR_OK, 0);
+    }; break;
+
+    case CMD_READ_MEM: {
+      // TODO: rewrite in "streaming" fashion, overlaying i2c and serial and crc calc
+      send_response(ERR_OK, 0);
+      uint16_t todo = len;
+      crc16 = 0xffff;
+      while (todo) {
+        uint16_t block = (todo > BUFFER_SIZE) ? BUFFER_SIZE : todo;
+        EEPROM_read(offset, buffer, block);
+        for (uint16_t i=0; i<block; i++) {
+          uint8_t val = buffer[i];
+          UART1_TxChar(val); crc16_update(val);
+        }
+        todo -= block;
+        offset += block;
+      }
+      UART1_TxChar(crc16 & 0xFF);
+      UART1_TxChar(crc16 >> 8);
+    }; break;
+    case CMD_CALC_CRC: case CMD_CALC_CRC256: {
+      // TODO: rewrite in streaming fashion, so we overlay I2C and crc calc
+      uint32_t todo = (command == CMD_CALC_CRC256) ? (((uint32_t)len) << 8) : len;
+      crc16 = 0xffff;
+      while (todo != 0) {
+        uint16_t block = (todo > BUFFER_SIZE) ? BUFFER_SIZE : todo;
+        EEPROM_read(offset, buffer, block);
+        for (uint16_t i=0; i<block; i++) {
+          crc16_update(buffer[i]);
+        }
+        todo -= block;
+        offset += block;
+      }
+      send_response(ERR_OK, crc16);
+    }; break;
     default:
       send_response(ERR_UNK_COMMAND, command);
     }
-
-    //uint16_t len = rx_line();
-    //printf("BAD COMMAND\n");
   };
 }
