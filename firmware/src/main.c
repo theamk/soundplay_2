@@ -1,16 +1,19 @@
+// Copyright (C) 2025 theamk
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+// Based on Apache2-licensed sample code:
 // Copyright 2021 IOsetting <iosetting(at)outlook.com>
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
 
 /*
 Soundplay2 board
@@ -39,27 +42,10 @@ pinout:
 #include "vox_adpcm.h"
 
 #define AMP_OFF   P37
+#define LOOP_SWITCH P35
 
-/*
-how music plays:
-- interrupt plays buffer start-to-end, the starts over
-  - if ADPCM is enabled, it does ADPCM decoding as well
-  - if stop_pos is set, then once that buffer index is reached, playback stops
-
-- main loop reloads buffer in the loop
-   - it checks buffer_pos to see if it's first or 2nd buffer half
-   - it fetches other one from eeprom
-   - it sets stop_pos too
-
-- end detection
-   - maybe "parition table" - managed by upload_tool
-   - maybe many (64x?) 0xffff?
-       upload should pad files with 0xffff's
-       detection could be tricky, need <1/4 buffer size...
- */
-
-uint16_t voice_pos = 0;
-uint16_t delay_samples = 0;
+// How often to print stat interval
+#define STAT_INTERVAL   20
 
 // buffer, shared between voice and serial comms
 __xdata uint8_t buffer[BUFFER_SIZE];
@@ -107,43 +93,119 @@ void Timer0_Init() {
     TIM_Timer0_SetRunState(HAL_State_ON);
 }
 
-uint8_t dc8;
+__data uint8_t dc8 = 0;
+
+uint16_t delay_samples = 0;
+
+// Interface for buffer.. the buffer itself is refilled in main() loop
+__data uint16_t buff_pos = 0;
+__data volatile uint8_t buff1_empty = 0;
+__data volatile uint8_t buff2_empty = 0;
+__data volatile uint8_t buff_enabled = 0;
+__data volatile uint16_t buff_total_samples = 0;
+
+__data uint8_t track_mode = 0;
+__data uint32_t track_end;
+__data uint32_t track_read_pos = 0; // flash reading position
+
+volatile __data uint8_t timer1 = 1;
+volatile __data uint8_t stat_timer = 0; // decreased @ 40Hz
 
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 {
-    if (delay_samples) {
-      delay_samples--;
-      if ((delay_samples & 0x3F) == 0) {
-        // slowly take to 0 to avoid click
-        if (dc8 > 0x80) { dc8--; };
-        if (dc8 < 0x80) { dc8++; };
-      }
-      PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
-      return;
+  if (--timer1 == 0) {
+    stat_timer--;
+    timer1 = 200; // reload, every 40Hz
+
+    if (buff_enabled) { LED = !LED; };
+  }
+
+  /*
+  if (delay_samples) {
+    if (--delay_samples == 0) {
+     buff_enabled = 0;
     }
-
-    //dc8 = voice_bulk[voice_pos++] + 128;
-    int16_t dc16 = vox_adpcm_decode(voice_bulk[voice_pos]);
-    if (vox_adpcm_should_advance()) { voice_pos++; }
-
-    dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits
+    if ((delay_samples & 0x3F) == 0) {
+      // slowly take to 0 to avoid click
+      if (dc8 > 0x80) { dc8--; };
+      if (dc8 < 0x80) { dc8++; };
+    }
+    uint8_t sw2_save = P_SW2; // preserve SXFX_* state
     PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
+    P_SW2 = sw2_save;
+    return;
+  }
+  */
+  if (!buff_enabled) {
+    return;
+  }
+  
+  if (track_mode) {
+    // vox compression
+    int16_t dc16 = vox_adpcm_decode(buffer[buff_pos]);      
+    dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits      
+  } else {
+    // No compression
+    dc8 = buffer[buff_pos] + 128;
+  }
+  uint8_t sw2_save = P_SW2; // preserve SXFX_* state
+  PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
+  P_SW2 = sw2_save;
 
-    if (voice_pos == voice_size) {
-      voice_pos = 0;
-      vox_adpcm_init();
-      LED = !LED;
-      delay_samples = 8000;
+  
+  if ((track_mode == 0) || vox_adpcm_should_advance()) {
+    buff_pos++;
+    if (buff_pos == (BUFFER_SIZE >> 1)) {
+      buff1_empty = 1;
+    } else if (buff_pos == BUFFER_SIZE) {
+      buff2_empty = 1;
+      buff_pos = 0;
     }
+
+    if (!buff_total_samples--) {
+      // done!
+      buff_enabled = 0;
+      AMP_OFF = 1;  // disable amp
+      //delay_samples = 8000;
+    }
+  }
 }
 
 void GPIO_Init() {
+  LED = 1; // blink on boot  
   GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP); // LED
-  GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); // AMP_OFF
+  
   AMP_OFF = 1; // turn on amp
-  LED = 1; // blink on boot
+  GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); // AMP_OFF
+  
+  LOOP_SWITCH = 1;
+  GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD); // LOOP_SWITCH
 }
 
+  
+void select_track() {
+  EEPROM_read(0, &buffer[0], 128);
+  uint32_t track_size = buffer[0] |
+    ((uint32_t)buffer[1] << 8) |
+    ((uint32_t)buffer[2] << 16) |
+    ((uint32_t)buffer[3] << 24);
+  track_read_pos = 256;
+  track_end = track_size + track_read_pos;
+  track_mode = 0; // no VOX
+
+  buff_pos = 0;
+  buff1_empty = 1;
+  buff2_empty = 1;
+  buff_total_samples = track_size; // TODO add high byte
+  
+  vox_adpcm_init();
+
+  printf("Selected track from %lld to %lld\n", track_read_pos, track_end);
+  
+  AMP_OFF = 0;  // enable amp
+  buff_enabled = 1;
+  stat_timer = STAT_INTERVAL;
+}
 
 void main(void)
 {
@@ -159,9 +221,36 @@ void main(void)
   // If we are here, no need to upload.. Start playback
   PWM_Init();
   Timer0_Init();
-  vox_adpcm_init();
-  AMP_OFF = 0;  // enable amp
-
+  select_track();  
+  
+  LED = 1;
+  
   while (1) {
+    // Reload buffers
+    
+    if (buff1_empty) {
+      EEPROM_read(track_read_pos, &buffer[0], (BUFFER_SIZE >> 1));
+      buff1_empty = 0;
+      track_read_pos += (BUFFER_SIZE >> 1);
+    }
+    if (buff2_empty) {
+      EEPROM_read(track_read_pos, &buffer[(BUFFER_SIZE >> 1)], (BUFFER_SIZE >> 1));
+      buff2_empty = 0;
+      track_read_pos += (BUFFER_SIZE >> 1);
+    }    
+        
+    if (stat_timer == 0) {
+      stat_timer = STAT_INTERVAL;
+      printf("be=%d, bp=%u, bts=%u, trp=%lld\n", buff_enabled, buff_pos, buff_total_samples, track_read_pos);
+    }
+    
+    if (!buff_enabled) {
+      printf("Playback done\n");
+      LED = 0;
+      while (LOOP_SWITCH) {}
+      SYS_Delay(300);
+      printf("Playback restart\n");
+      select_track();
+    }
   }
 }

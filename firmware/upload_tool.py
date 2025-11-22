@@ -1,18 +1,33 @@
 #!/usr/bin/env python3
+# Copyright (C) 2025 theamk
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 A tool to talk to soundplay_2 board, and upload sounds to it
 
 """
 
 import argparse
+import binascii
 import glob
 import logging
 import os
+import re
+import shlex
+import struct
+import subprocess
 import sys
 import time
-import re
-import struct
-import binascii
 
 import serial
 
@@ -199,6 +214,7 @@ def do_download(st, props, size, offset, name):
     else:
         with open(fname, 'wb') as fout:
             fout.write(data)
+    return data
 
 
 def remote_crc_calc(st, size, offset):
@@ -217,30 +233,10 @@ def ensure_stream_empty(st):
             break
         logging.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
 
-def do_upload(st, *, filename, props, size, offset):
+def do_upload(st, *, data, props, offset):
     logger = logging.getLogger('upload')
-
-    if filename == '-':
-        data = sys.stdin.buffer.read()
-    else:
-        with open(filename, 'rb') as fin:
-            if size:
-                data = fin.read(size)
-            else:
-                data = fin.read()
-
-    if (not size) or (size == len(data)):
-        size = len(data)
-    elif size > len(data):
-        logger.info(f'Padding input file of {len(data)} bytes to {size} bytes with 0xFF')
-        data = data.ljust(size, b'\xff')
-    else:
-        logger.info(f'Truncating input file of {len(data)} bytes to {size} bytes')
-        data = data[:size]
-
-    logger.info(f'Will upload {size} bytes from {filename} at offset 0x{offset:X}')
-    assert len(data) == size
-
+    size = len(data)
+    logger.info(f'Will upload {size} bytes at offset 0x{offset:X}')
     t0 = time.time()
     uploaded = 0
     while uploaded < size:
@@ -260,10 +256,53 @@ def do_upload(st, *, filename, props, size, offset):
     time.sleep(0.01)
 
 
+def _read_input(filename, size):
+    logger = logging.getLogger('read_input')
+
+    if filename.endswith('.raw'):
+        filename = 'raw:' + filename
+
+    if filename.startswith('raw:'):
+        # Raw mode
+        filename = filename[4:]
+        if filename == '-':
+            data = sys.stdin.buffer.read()
+        else:
+            with open(filename, 'rb') as fin:
+                if size:
+                    data = fin.read(size + 1)
+                else:
+                    data = fin.read()
+
+        if (not size) or (size == len(data)):
+            size = len(data)
+            logger.info(f'Read raw file {filename}, len {len(data)} bytes')
+        elif size > len(data):
+            logger.info(f'Read raw file {filename}, got {len(data)} bytes, padded to {size} bytes with 0xFF')
+            data = data.ljust(size, b'\xff')
+        else:
+            logger.info(f'Read raw file {filename}, truncated to {size} bytes')
+            data = data[:size]
+
+        return data
+
+    # Not a raw mode, parse with "sox"
+    cmd = ['sox', filename] + '-b 8 -c1 -r8k -t raw - gain -n -1 highpass 10 lowpass 4000'.split()
+    logger.info('Running: ' + shlex.join(cmd))
+    result = subprocess.run(cmd, stdout=subprocess.PIPE)
+    if result.returncode:
+        raise SystemExit(f'FATAL: could not convert input file ({result.returncode})')
+    data = result.stdout
+    logger.info(f'Converted {filename}, got {len(data)} bytes of data')
+    # Prepend header, left-padded to 256 bytes to avoid eeprom page alignment problems
+    data = struct.pack('<LL', len(data), 0).ljust(256, b'\xff') + data
+    return data
+
+
 def main():
     parser = argparse.ArgumentParser()
 
-    parser.add_argument('name', nargs='*',
+    parser.add_argument('name', nargs='?',
                         help='Filename(s) to work on')
 
     parser.add_argument('-P', '--serial-port',
@@ -271,22 +310,26 @@ def main():
     parser.add_argument('-v', '--verbose', action='store_true')
 
     udgroup = parser.add_mutually_exclusive_group()
-    udgroup.add_argument('--download', action='store_true',
-                        help='Read remote flash contents')
+    udgroup.add_argument('--download-raw', action='store_true',
+                        help='Read remote flash contents, store as .raw file')
     udgroup.add_argument('-u', '--upload', action='store_true',
                          help='Upload given file to flash')
+    udgroup.add_argument('--convert-to-raw', action='store_true',
+                         help='Convert input files to raw, print to stdout')
+    udgroup.add_argument('--play-locally', action='store_true',
+                         help='Test quality: play file on local PC')
 
     parser.add_argument('-c', '--check', action='store_true',
-                        help='Check given file vs flash')
+                        help='Compare input data to the flash')
 
     parser.add_argument('--size', type=int,
-                        help='Set size (default whole flash)')
+                        help='Override size (default whole flash for read, input size for write)')
     parser.add_argument('--offset', type=int, default=0,
                         help='Set remote (EEPROM) offset (default 0). Does not apply to file.')
 
 
     args = parser.parse_args()
-    if args.upload and not args.name:
+    if (args.upload or args.convert_to_raw) and not args.name:
         parser.error('Please specify filename for upload (or - for stdin)')
 
     logging.basicConfig(
@@ -294,6 +337,20 @@ def main():
         #format="%(asctime)s.%(msecs).3d [%(levelname).1s] %(name)s: %(message)s", datefmt="%T"
         format="[%(relativeCreated)5d %(levelname).1s] %(name)s: %(message)s"
     )
+
+    data = None
+    if (args.convert_to_raw or args.play_locally or args.upload):
+        data = _read_input(args.name, size=args.size)
+
+    if args.convert_to_raw:
+        sys.stdout.buffer.write(data)
+        return 0
+
+    if args.play_locally:
+        cmd = 'play -t raw -r 8k -c1 -b8 -es -'.split()
+        logging.info('Running: ' + shlex.join(cmd))
+        result = subprocess.run(cmd, input=data)
+        return result.returncode
 
     port = args.serial_port
     if port is None:
@@ -314,16 +371,18 @@ def main():
     value = send_command(st, CMD_PING, random_echo)
     assert value == random_echo
 
-    if args.download:
-        do_download(st, props=props,
-                    size=args.size, offset=args.offset, name=args.name)
+    if args.download_raw:
+        data = do_download(st, props=props,
+                           size=args.size, offset=args.offset, name=args.name)
 
     if args.upload:
-        do_upload(st, filename=args.name, props=props, size = args.size, offset=args.offset)
+        do_upload(st, data=data, props=props, offset=args.offset)
 
     if args.check:
         size = args.size
-        if size is None:
+        if data:
+            size = len(data)
+        elif size is None:
             if not args.name:
                 parser.error('--check needs either --size or --name args')
             size = os.path.getsize(args.name)
@@ -333,11 +392,9 @@ def main():
         if crc == crc16_mcrf([0xff] * size):
             maybe_empty = " (IT'S EMPTY)"
         logging.info(f'Calculated remote CRC of (0x{args.offset:X}+{size}): 0x{crc:04X}{maybe_empty}')
-        if args.name:
-            with open(args.name, 'rb') as fin:
-                file_crc = crc16_mcrf(fin.read(size))
-                if fin.read(1):
-                    logging.warning(f'Because of --size setting, not reading entire contents of {args.name!a}')
+
+        if data:
+            file_crc = crc16_mcrf(data)
             if file_crc != crc:
                 logging.info(f'Calculated local CRC of {args.name!a}: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
                 raise Exception('File CRC mismatch')
@@ -345,6 +402,7 @@ def main():
 
     ensure_stream_empty(st)
     logging.info('Done')
+    return 0
 
 
 if __name__ == '__main__':

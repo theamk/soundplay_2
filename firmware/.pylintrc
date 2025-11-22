@@ -12,5 +12,6 @@ score = false
 disable =
    logging-fstring-interpolation, fixme, missing-function-docstring,
    use-dict-literal, broad-exception-raised, logging-not-lazy,
-   consider-using-f-string, too-many-branches, too-many-statements
+   consider-using-f-string, too-many-branches, too-many-statements,
+   subprocess-run-check, too-many-locals
 
