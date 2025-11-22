@@ -1,0 +1,16 @@
+[tool.pylint.main]                                                                                                                                                                                             persistent = false
+ignore-patterns = "^\\.#"
+   "^link_large\\.py$"
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pylint.reports]
+score = false
+
+[tool.pylint."messages control"]
+disable =
+   logging-fstring-interpolation, fixme, missing-function-docstring,
+   use-dict-literal, broad-exception-raised, logging-not-lazy,
+   consider-using-f-string, too-many-branches, too-many-statements
+

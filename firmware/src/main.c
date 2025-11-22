@@ -38,23 +38,32 @@ pinout:
 
 #include "vox_adpcm.h"
 
-uint16_t voice_pos = 0;
-
-__CODE uint8_t voice_bulk[] = {
-//xxd -i < sounds/cat-meow-401729.vox >| src/sound.inc
-//#include "sound.inc"
-  0
-};
-
 #define AMP_OFF   P37
 
-// skip last byte, it has click in it
-uint16_t voice_size = sizeof(voice_bulk) - 1;
+/*
+how music plays:
+- interrupt plays buffer start-to-end, the starts over
+  - if ADPCM is enabled, it does ADPCM decoding as well
+  - if stop_pos is set, then once that buffer index is reached, playback stops
 
+- main loop reloads buffer in the loop
+   - it checks buffer_pos to see if it's first or 2nd buffer half
+   - it fetches other one from eeprom
+   - it sets stop_pos too
+
+- end detection
+   - maybe "parition table" - managed by upload_tool
+   - maybe many (64x?) 0xffff?
+       upload should pad files with 0xffff's
+       detection could be tricky, need <1/4 buffer size...
+ */
+
+uint16_t voice_pos = 0;
 uint16_t delay_samples = 0;
 
-
+// buffer, shared between voice and serial comms
 __xdata uint8_t buffer[BUFFER_SIZE];
+
 
 void PWM_Init() {
     // Set GPIO pins output mode P10 -> PWMA.1P

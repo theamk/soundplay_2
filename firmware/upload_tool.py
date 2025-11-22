@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
+"""
+A tool to talk to soundplay_2 board, and upload sounds to it
+
+"""
+
 import argparse
 import glob
 import logging
 import os
-import serial
 import sys
 import time
 import re
 import struct
 import binascii
+
+import serial
+
 
 PORTS = [
     '/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0',
@@ -168,14 +175,12 @@ def download_data_block(st, size, offset):
     return resp[:-2]
 
 
-def do_download(st, args):
-    size = args.size
-    offset = args.offset
+def do_download(st, props, size, offset, name):
     if size is None:
         size = props['eeprom_size'] * 1024
-    fname = ('/dev/null' if args.name is None else
-             '(stdout)' if args.name == '-' else
-             args.name)
+    fname = ('/dev/null' if name is None else
+             '(stdout)' if name == '-' else
+             name)
 
     logging.info(f'Downloading {size} bytes at offset 0x{offset:X} to {fname!a}')
 
@@ -183,13 +188,13 @@ def do_download(st, args):
     data = b''
     while len(data) < size:
         # Download in smaller blocks so we can get CRC checks more frequently
-        data += download_data_block(st, size=min(1024, size - len(data)), offset=args.offset + len(data))
+        data += download_data_block(st, size=min(1024, size - len(data)), offset=offset + len(data))
         # TODO print progress here
     dt = time.time() - t0
     data = data.rstrip(b'\xff')  # Strip empty data from end
     logging.info(f'Downloaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec), {len(data)} non-empty bytes')
 
-    if args.name == '-':
+    if name == '-':
         sys.stdout.buffer.write(data)
     else:
         with open(fname, 'wb') as fout:
@@ -212,19 +217,18 @@ def ensure_stream_empty(st):
             break
         logging.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
 
-def do_upload(st, filename, props, args):
+def do_upload(st, *, filename, props, size, offset):
     logger = logging.getLogger('upload')
 
     if filename == '-':
         data = sys.stdin.buffer.read()
     else:
         with open(filename, 'rb') as fin:
-            if args.size:
-                data = fin.read(args.size)
+            if size:
+                data = fin.read(size)
             else:
                 data = fin.read()
 
-    size = args.size
     if (not size) or (size == len(data)):
         size = len(data)
     elif size > len(data):
@@ -234,7 +238,7 @@ def do_upload(st, filename, props, args):
         logger.info(f'Truncating input file of {len(data)} bytes to {size} bytes')
         data = data[:size]
 
-    logger.info(f'Will upload {size} bytes from {filename} at offset 0x{args.offset:X}')
+    logger.info(f'Will upload {size} bytes from {filename} at offset 0x{offset:X}')
     assert len(data) == size
 
     t0 = time.time()
@@ -242,7 +246,7 @@ def do_upload(st, filename, props, args):
     while uploaded < size:
         # Upload in required blocks
         block_len = min(size - uploaded, props['eeprom_page'])
-        send_command(st, CMD_WRITE_MEM, size=block_len, offset=args.offset + uploaded,
+        send_command(st, CMD_WRITE_MEM, size=block_len, offset=offset + uploaded,
                      extra_data=data[uploaded:uploaded + block_len])
 
         uploaded += block_len
@@ -259,8 +263,8 @@ def do_upload(st, filename, props, args):
 def main():
     parser = argparse.ArgumentParser()
 
-    parser.add_argument('name', nargs='?',
-                        help='Filename to work on')
+    parser.add_argument('name', nargs='*',
+                        help='Filename(s) to work on')
 
     parser.add_argument('-P', '--serial-port',
                         help='Serial port name')
@@ -311,10 +315,11 @@ def main():
     assert value == random_echo
 
     if args.download:
-        do_download(st, args)
+        do_download(st, props=props,
+                    size=args.size, offset=args.offset, name=args.name)
 
     if args.upload:
-        do_upload(st, args.name, props, args)
+        do_upload(st, filename=args.name, props=props, size = args.size, offset=args.offset)
 
     if args.check:
         size = args.size
@@ -336,8 +341,7 @@ def main():
             if file_crc != crc:
                 logging.info(f'Calculated local CRC of {args.name!a}: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
                 raise Exception('File CRC mismatch')
-            else:
-                logging.info(f'Calculated local CRC of {args.name!a}: CRC matches')
+            logging.info(f'Calculated local CRC of {args.name!a}: CRC matches')
 
     ensure_stream_empty(st)
     logging.info('Done')
