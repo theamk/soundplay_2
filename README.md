@@ -30,8 +30,14 @@ Order notes 2025-10-15:
 - $35.57 total (green, lead-free)
   - $3.10 PCB, $32.47 assembly: $15.00 extended part fee (5x), $6.43 parts
 - Final price: $31.74 (+$3.30 shipping, +$1.87 tax, -$9.00 SMT coupon)
+- Estimated price for 30x: 15/30 + (3.10 + 6.43)/5 = $2.40 ea (+ speaker)
 
-
-
-
-
+Testing notes:
+- Volume control is backwards (clockwise to make quieter)
+- Volume control pot has no stop -> hard to use (known problem for this model)
+- Volume control is linear -> almost impossible to do super-quiet
+- Have not tested power-off current consumption yet
+- Have not scoped audio signal to check if filtering is good yet
+- Tried 2 speakers:
+   20mm dia/15mm pin spacing - ok, very distored on high volumes
+   35mm dia/20mm pin spacing - much better at any volume, worth extra $

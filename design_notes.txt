@@ -1,9 +1,7 @@
-
-
 design: sample storage
 ----------------------
 
-option 1: single 64KB MCU
+[NOPE] option 1: single 64KB MCU
 - Cost (2025-10, LCSC, for 30x): $0.64
     LCSC: STC8H8K64U   ($0.63, LQFP48)
     LCSC: STC8G2K60S4  ($0.64, LQFP48) - out of stock
@@ -16,7 +14,7 @@ option 1: single 64KB MCU
 - CON: hard limit of ~16 seconds (or 21 seconds in 6KHz mode) of ADPCM sounds
 - CON: depends on single IC being availiable to keep being cheap
 
-option 2: simpler 8KB CPU + 8-pin memory (512 kbit at least)
+[SELECTED] option 2: simpler 8KB CPU + 8-pin memory (512 kbit at least)
 - CPU cost (2025-10, JLCPCB, for 30x/50x): $0.28
     STC8H1K08-36I-QFN20   ($0.28/$0.21) <- cheapest
     STC8H1K08T-33I-QFN20  ($0.35/$0.27)
@@ -34,22 +32,36 @@ option 2: simpler 8KB CPU + 8-pin memory (512 kbit at least)
 - PRO: plenty of replacement parts
 - CON: extra firmware work to allow upload
 
-design: audio stage
--------------------
+design: speaker
+---------------
 
-- Small speaker, PCB-mount
-    - Can leave empty footprint (or multiple), populate by hand
-    - for PC-mount speakers, the choices are 30mm, 23mm ...
+Want small speaker, PCB-mount
+- Can leave empty footprint (or multiple), populate by hand
+- for PC-mount speakers, the choices are 30mm, 23mm ...
     - JLCPCB(2025-10): HDK-302008AA-5W14($0.37) - speaker with 2 wires, need glue + solder
          "1.5W 8Ω 95dB@0.5W,10cm"
-    - JLCPCB(2025-10): 3525BOX-4Ω3W-2P1.25($0.58) - adhesive front, connector on wires. 
+    - JLCPCB(2025-10): 3525BOX-4Ω3W-2P1.25($0.58) - adhesive front, connector on wires.
          "3W 4Ω 101dB@0.1W,10cm"
     - JLCPCB(2025-10): FUET FS3530NB0815-H7.6-R01 ($0.71) - plastic box, side-slot sound emitter
          "2W 4Ω 86dB@1W,10cm" - low efficiency
     - JLCPCB(2025-10): INGHAi GSPK2308P-8R0.5W ($0.60) - first PC-mount speaker, 20mm
          "0.5W 8Ω 85dB@0.1W,10cm"  (they have 1W version too)
-              
-- Audio amp: Shenzhen Fuman FM8002A, SOP-8, $0.03   
+    - LCSC: https://www.lcsc.com/category/55.html
+         on 2025-11-22, has FS-3013 $1.08/ea, but all out of stock
+    - Alibaba https://www.alibaba.com/product-detail/30-13-MM-Cavity-Speaker-Full_1600620057986.html
+         on 2025-11-22, it's $0.40/ea, or $56.47 for 100x (inc shipping)
+- My stock (all 8 ohm 1 watt)
+    - KEEZEL1 store https://www.aliexpress.us/item/2251832605561774.html
+        - ordered on Mar 2025, paid $21.73 for 20x - $1.09/ea
+        - Asked for 3013($0.75 ea) + 2308($0.70 ea), I think got 1508 and 3013 instead? (no specs)
+    - KY WIN ROBOT store
+        - ordered on Jul 2023, paid $5.55(est) for 4x - $1.39/ea
+        - Asked for 3013($0.81 ea) + YZ2308($0.78 ea)
+
+
+design: audio stage
+-------------------
+- [SELECTED] Audio amp: Shenzhen Fuman FM8002A, SOP-8, $0.03
      - "shutdown" decreases current to Ids=4.2uA
      - or TDSEMIC 8002A-TD, which is very similar but has Ids<1uA
     - integrated op-amp: use resistors to set gain
@@ -61,19 +73,60 @@ design: audio stage
 - Auido amp: LM386 - skip, single-ended output, too quiet when fed with 4V
 - Have audio board from keyestudio:
     - resistor: 306E volume control (10K, through-hole, nice handle)
-    - audio amp: 8002B 
+    - audio amp: 8002B
     - speaker: unknown, PC-mount with 30-mm dia, 12mm pin spacing
     - two resistors, 3 capacitors
+-Real DAC (16-bit) + amp from above
+    - JLCPCB has TM8211-TA2302 for $0.15 - SOP-8, 3-5V, 16-bit, stereo
+    - Can use software control instead of volume pot
+- Audio amp with I2S input?
+    - MAX98357 is $0.37 at JLCPCB, very common
+    - NS4168 is $0.49 at JLCPCB, more expensive but in ESOP-8 case
+    - AW8838 is $0.27 at JLCPCB, cheaper, but is leadless, need 7 capacitors, 1.8VDD, I2C
+    - there is also TAS2505 for $0.61, it's more expensive
 
 ------------
 design: volume control
 
-- Volume control: 10K resistor (prices JCLPCB 2025-10, for 30x)
+- 10K resistor (prices JCLPCB 2025-10, for 30x)
     - through-hole: WH06-2C-103(10K)   ($0.06)
-    - SMD: JER33X-1-14(10K)            ($0.08) - frame-less SMD
+    - [SELECTED] SMD: JER33X-1-14(10K) ($0.08) - frame-less SMD
+         dimensions: 3.0x3.3mm, 1.3mm tall
     - SMD: BOURNS 3314J-1-103E         ($0.38) - the other cheapest SMD fully enclosed
-    - might want to go through-hole on this one...
+    - through-hole: BOCHEN 3362P-1-103 C118956 ($0.13)
+         dimensions 6.9x7.1mm, 4.8mm tall
+    - might want to go through-hole on this one
+    - tested in R1: transfer curve is real bad
 
+- Some links on making linear resistor work worse:
+    - "Better Volume (and Balance) Controls" by "Rod Elliott - ESP / Bernd Ludwig"
+      (TL/DR: connect fixed resistor between wiper and ground)
+      https://web.archive.org/web/20100421121106/http://sound.westhost.com/project01.htm
+    - "Notes on Audio Attenuators"
+      (TL/DR: "shunted linear pots", as in previous link, are actually not very good)
+      https://tangentsoft.com/audio/atten.html
+
+- DIP switches + divider (prices JCLPCB 2025-10, for 30x)
+    - DS-03R 3-pos through-hole switch     ($0.15) - cheapest
+         dimensions: 9.1x10.0mm, 4.0m tall
+    - DSIC03TSGET 3-pos SMT switch 2.54    ($0.23)
+         dimensions: 7.62x6mm, 3.5mm tall
+    - HY-DSHP02TS 2-pos SMT switch 1.27    ($0.26)
+         dimensions: 6.75x4.1mm (x5.4mm for 3-pos), 2.3mm tall
+- Slide switches + divider
+    - SK-13D07-G030 3-pos through-hole switch ($0.01)
+         dimensions: 12.7x4.4mm, 4.7mm tall
+    - same 2-pos SMD as we use for LOOP/ONCE ($0.03 but no loader fee)
+         multiple? this seems too much...
+    - MST23D19G2 3-pos SMT switch           ($0.07)
+         dimensions: "13x3.6mm"
+    - MK-14C01-G2 4-pos SMT switch          ($0.08)
+         dimensions: 11.2x2.7mm, 1.4mm tall
+         side slider, but has top-slider HX MST24D18G2 for $0.18
+- Digital methods - control by button
+    - LCSC cheapest is MCP4017T, $0.48
+    - Maybe DIY from multiple resistors connected to GPIO pins? need transistors
+    - Maybe real DAC (16-bit) + SW control? see audio section
 
 First tried through-hole, low cost potentiometer
 
@@ -82,6 +135,20 @@ desc: RM065-103 100mW 10kΩ 50V ±25% 插件,7.3x6.4mm Potentiometers, Variable 
 LCSC: C5205021
 costs extra $0.50 ($3.50 "hand soldering labor fee" added, $3.00 "extended fee" disappears)
    (also "manual assembly" appears, but "SMT Assembly" is decreased by same amout)
-   PCBA went $32.48 -> $32.98 
+   PCBA went $32.48 -> $32.98
 
 Went back because it was extremely large and ugly in 3D view
+
+------------
+Pricing
+
+Historical comparison: isd1820_v2 in 2023
+- PCB $1.25 (50x quantity)
+- 50mm Speaker $1.00/ea (40x quantity, $0.73/ea if ignoring bad orders)
+- ISD1820 chip $0.78/ea (25x quantity)
+Total: ~$3/board
+
+soundplay 2 board
+- PCB $2.40/ea (estimated based on v1 prototype)
+- 3013 Speaker $0.56/ea (if no extra unexpected tariff)
+Total: about the same
