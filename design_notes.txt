@@ -48,8 +48,9 @@ Want small speaker, PCB-mount
          "0.5W 8Ω 85dB@0.1W,10cm"  (they have 1W version too)
     - LCSC: https://www.lcsc.com/category/55.html
          on 2025-11-22, has FS-3013 $1.08/ea, but all out of stock
+         also GSPK3013P-8R0.15W $0.62/ea, but also out of stock
     - Alibaba https://www.alibaba.com/product-detail/30-13-MM-Cavity-Speaker-Full_1600620057986.html
-         on 2025-11-22, it's $0.40/ea, or $56.47 for 100x (inc shipping)
+         on 2025-11-27, it's $0.40/ea, or $73.99 (100x) for shipping + tariff
 - My stock (all 8 ohm 1 watt)
     - KEEZEL1 store https://www.aliexpress.us/item/2251832605561774.html
         - ordered on Mar 2025, paid $21.73 for 20x - $1.09/ea
@@ -113,6 +114,7 @@ design: volume control
          dimensions: 7.62x6mm, 3.5mm tall
     - HY-DSHP02TS 2-pos SMT switch 1.27    ($0.26)
          dimensions: 6.75x4.1mm (x5.4mm for 3-pos), 2.3mm tall
+         
 - Slide switches + divider
     - SK-13D07-G030 3-pos through-hole switch ($0.01)
          dimensions: 12.7x4.4mm, 4.7mm tall
@@ -123,20 +125,19 @@ design: volume control
     - MK-14C01-G2 4-pos SMT switch          ($0.08)
          dimensions: 11.2x2.7mm, 1.4mm tall
          side slider, but has top-slider HX MST24D18G2 for $0.18
+         
 - Digital methods - control by button
-    - LCSC cheapest is MCP4017T, $0.48
-    - Maybe DIY from multiple resistors connected to GPIO pins? need transistors
+    - LCSC cheapest digital pot is MCP4017T, $0.48
+    - Maybe DIY from multiple resistors connected to GPIO pins? may need transistors...
     - Maybe real DAC (16-bit) + SW control? see audio section
 
-First tried through-hole, low cost potentiometer
-
-Footprint: Potentiometer_THT:Potentiometer_Piher_PT-6-V_Vertical   (likely wrong)
-desc: RM065-103 100mW 10kΩ 50V ±25% 插件,7.3x6.4mm Potentiometers, Variable Resistors ROHS
-LCSC: C5205021
-costs extra $0.50 ($3.50 "hand soldering labor fee" added, $3.00 "extended fee" disappears)
-   (also "manual assembly" appears, but "SMT Assembly" is decreased by same amout)
-   PCBA went $32.48 -> $32.98
-
+First tried through-hole, low cost potentiometer:
+  Footprint: Potentiometer_THT:Potentiometer_Piher_PT-6-V_Vertical   (likely wrong)
+  desc: RM065-103 100mW 10kΩ 50V ±25% 插件,7.3x6.4mm Potentiometers, Variable Resistors ROHS
+  LCSC: C5205021
+  costs extra $0.50 ($3.50 "hand soldering labor fee" added, $3.00 "extended fee" disappears)
+     (also "manual assembly" appears, but "SMT Assembly" is decreased by same amout)
+     PCBA went $32.48 -> $32.98     
 Went back because it was extremely large and ugly in 3D view
 
 ------------
