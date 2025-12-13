@@ -16,7 +16,9 @@
 
 #include "common.h"
 
+#ifdef DEBUG_OUT
 #include <stdio.h>
+#endif
 
 // binary protocol:
 // PC sends fixed 10-byte packet: \xC7 CMD LEN1 LEN2 | OFFS1 OFFS2 OFFS3 OFFS4 | CRC1 CRC2
@@ -37,11 +39,14 @@
 #define ERR_TOO_BIG      6    // "len" too big
 #define ERR_FAILED       7    // command failed
 
-#define CMD_PING         0    // send back "len" argument
-#define CMD_WRITE_MEM    1    // must followed by LEN bytes, followed by 2-byte CRC
-#define CMD_READ_MEM     2    // right after response, will send out LEN bytes and a 2-byte CRC
-#define CMD_CALC_CRC     3    // calculate CRC
-#define CMD_CALC_CRC256  4    // calculate CRC over large regions (len is multiplied by 256)
+#define CMD_PING          0x00   // send back "len" argument
+#define CMD_QUIT          0x01   // exit flash mode, resume normal boot
+#define CMD_WRITE_MEM     0x10   // must be followed by LEN bytes, followed by 2-byte CRC
+#define CMD_WRITE_END     0x11   // switch from "write" to "read", arguments ignored
+#define CMD_ERASE         0x12   // erase - write 0xff's
+#define CMD_READ_MEM      0x20   // right after response, will send out LEN bytes and a 2-byte CRC
+#define CMD_CALC_CRC      0x30   // calculate CRC
+#define CMD_CALC_CRC_INC  0x32   // incremental CRC - takes 2 bytes of payload, initial value
 
 // 1000 is ~63mS
 #define RX_TIMEOUT      1000
@@ -79,7 +84,11 @@ static uint8_t check_for_unlock_with_timeout() {
     // do not reset timeout
   }
   if (unlock_pos != (sizeof(serial_unlock) - 1)) {
-    printf("[timed out %d/%d]\n", unlock_pos, rx_count);
+#ifdef DEBUG_OUT
+    DEBUG_PRINTF("[timed out %d/%d]\n", unlock_pos, rx_count);
+#else
+    UART1_TxString("[timed out]\n");
+#endif
     return 0;
   }
   return 1;
@@ -142,15 +151,19 @@ static void send_response(uint8_t err, uint16_t val) {
   UART1_TxChar(crc16 >> 8);
 }
 
+#define STR_HELPER(x) #x
+#define STR(x) STR_HELPER(x)
+
 void MaybeCheckUpload() {
-  printf("\n\n[[theamk-soundplay2-v1-ready eeprom_size=0x%X eeprom_page=0x%X]]\n",
-         EEPROM_SIZE_KB, EEPROM_PAGE);
+  UART1_TxString("\n\n[[theamk-soundplay2-ready eeprom_size_kb=" STR(EEPROM_SIZE_KB)
+                 " eeprom_page=" STR(EEPROM_PAGE) " version=" MAJOR_VERSION " git=" GIT_VERSION "]]\n");
   if (!check_for_unlock_with_timeout()) {
     return;
   }
   UART1_TxString("[UNLOCKED]\n");
+  uint8_t done = 0;
 
-  while (1) {
+  while (!done) {
     LED = !LED; // blink LED at each command
     uint8_t err = rx_buffer(8);
     if (err == ERR_NO_DATA) {
@@ -173,6 +186,10 @@ void MaybeCheckUpload() {
     case CMD_PING:
       send_response(ERR_OK, len);
       break;
+    case CMD_QUIT:
+      done = 1;
+      send_response(ERR_OK, len);
+      break;
     case CMD_WRITE_MEM: {
       if (len > BUFFER_SIZE) {
         send_response(ERR_TOO_BIG, len);
@@ -190,7 +207,26 @@ void MaybeCheckUpload() {
       }
       send_response(ERR_OK, 0);
     }; break;
-
+    case CMD_WRITE_END: {
+      // TODO: we should be waiting for eeprom to start ack'ing the data here, not doing a fixed delay
+      SYS_Delay(10);
+      send_response(ERR_OK, 0);
+    }; break;
+    case CMD_ERASE: {
+      if (len > BUFFER_SIZE) {
+        send_response(ERR_TOO_BIG, len);
+        break;
+      }
+      for (uint16_t i=0; i<len; i++) { buffer[i] = 0xff; };
+      uint8_t result = EEPROM_write(offset, buffer, len);
+      if (result) {
+        send_response(ERR_FAILED, result);
+        break;
+      }
+      // TODO: we should be waiting for eeprom to start ack'ing the data here, not doing a fixed delay
+      SYS_Delay(5);
+      send_response(ERR_OK, 0);
+    }; break;
     case CMD_READ_MEM: {
       // TODO: rewrite in "streaming" fashion, overlaying i2c and serial and crc calc
       send_response(ERR_OK, 0);
@@ -209,10 +245,19 @@ void MaybeCheckUpload() {
       UART1_TxChar(crc16 & 0xFF);
       UART1_TxChar(crc16 >> 8);
     }; break;
-    case CMD_CALC_CRC: case CMD_CALC_CRC256: {
+    case CMD_CALC_CRC: case CMD_CALC_CRC_INC: {
       // TODO: rewrite in streaming fashion, so we overlay I2C and crc calc
-      uint32_t todo = (command == CMD_CALC_CRC256) ? (((uint32_t)len) << 8) : len;
+      uint32_t todo = len;
       crc16 = 0xffff;
+      if (command == CMD_CALC_CRC_INC) {
+        uint8_t err = rx_buffer(2);
+        if (err) {
+          send_response(err, 0x2000);
+          break;
+        }
+        crc16 = ((uint16_t)buffer[1] << 8) | buffer[0];
+      }
+
       while (todo != 0) {
         uint16_t block = (todo > BUFFER_SIZE) ? BUFFER_SIZE : todo;
         EEPROM_read(offset, buffer, block);

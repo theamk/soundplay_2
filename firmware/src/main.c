@@ -35,9 +35,11 @@ pinout:
 */
 
 #include "fw_hal.h"
-#include <stdio.h>
-
 #include "common.h"
+
+#ifdef DEBUG_OUT
+#include <stdio.h>
+#endif
 
 #include "vox_adpcm.h"
 
@@ -49,7 +51,6 @@ pinout:
 
 // buffer, shared between voice and serial comms
 __xdata uint8_t buffer[BUFFER_SIZE];
-
 
 void PWM_Init() {
     // Set GPIO pins output mode P10 -> PWMA.1P
@@ -139,11 +140,11 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
   if (!buff_enabled) {
     return;
   }
-  
+
   if (track_mode) {
     // vox compression
-    int16_t dc16 = vox_adpcm_decode(buffer[buff_pos]);      
-    dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits      
+    int16_t dc16 = vox_adpcm_decode(buffer[buff_pos]);
+    dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits
   } else {
     // No compression
     dc8 = buffer[buff_pos] + 128;
@@ -152,7 +153,7 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
   PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
   P_SW2 = sw2_save;
 
-  
+
   if ((track_mode == 0) || vox_adpcm_should_advance()) {
     buff_pos++;
     if (buff_pos == (BUFFER_SIZE >> 1)) {
@@ -172,24 +173,51 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 }
 
 void GPIO_Init() {
-  LED = 1; // blink on boot  
+  LED = 1; // blink on boot
   GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP); // LED
-  
+
   AMP_OFF = 1; // turn on amp
   GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); // AMP_OFF
-  
+
   LOOP_SWITCH = 1;
   GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD); // LOOP_SWITCH
 }
 
-  
+
 void select_track() {
   EEPROM_read(0, &buffer[0], 128);
-  uint32_t track_size = buffer[0] |
-    ((uint32_t)buffer[1] << 8) |
-    ((uint32_t)buffer[2] << 16) |
-    ((uint32_t)buffer[3] << 24);
-  track_read_pos = 256;
+  // Header format:
+  //  4 bytes "magic"
+  // Repeat (for now, only 1 copy is supported):
+  //     2 bytes "track flags" - set to 0xFFFF for invalid track
+  //     2 bytes "filename offset" (not used by chip, only for uploader_tool)
+  //     4 bytes "track start"
+  //     4 bytes "track len"
+  uint8_t* pos = buffer;
+
+  uint32_t magic = pos[0] | ((uint32_t)pos[1] << 8) | ((uint32_t)pos[2] << 16) | ((uint32_t)pos[3] << 24);
+  pos += 4;
+  if (magic == 0xFFFFFFFFull) {
+    DEBUG_PRINTF("EEPROM empty, cannot playback anything\n");
+    // TODO add some distinctive blink pattern
+    return;
+  }
+
+  uint16_t flags = pos[0] | ((uint16_t)pos[1] << 8);
+  pos += 2;
+  pos += 2; // skip unused field
+
+  track_read_pos = pos[0] | ((uint32_t)pos[1] << 8) | ((uint32_t)pos[2] << 16) | ((uint32_t)pos[3] << 24);
+  pos += 4;
+
+  uint32_t track_size = pos[0] | ((uint32_t)pos[1] << 8) | ((uint32_t)pos[2] << 16) | ((uint32_t)pos[3] << 24);
+
+  if (flags == 0xFFFF) {
+    DEBUG_PRINTF("Track0 invalid, cannot playback anything\n");
+    // TODO add some distinctive blink pattern
+    return;
+  }
+
   track_end = track_size + track_read_pos;
   track_mode = 0; // no VOX
 
@@ -197,11 +225,11 @@ void select_track() {
   buff1_empty = 1;
   buff2_empty = 1;
   buff_total_samples = track_size; // TODO add high byte
-  
+
   vox_adpcm_init();
 
-  printf("Selected track from %lld to %lld\n", track_read_pos, track_end);
-  
+  DEBUG_PRINTF("Selected track from %lld to %lld\n", track_read_pos, track_end);
+
   AMP_OFF = 0;  // enable amp
   buff_enabled = 1;
   stat_timer = STAT_INTERVAL;
@@ -221,13 +249,13 @@ void main(void)
   // If we are here, no need to upload.. Start playback
   PWM_Init();
   Timer0_Init();
-  select_track();  
-  
+  select_track();
+
   LED = 1;
-  
+
   while (1) {
     // Reload buffers
-    
+
     if (buff1_empty) {
       EEPROM_read(track_read_pos, &buffer[0], (BUFFER_SIZE >> 1));
       buff1_empty = 0;
@@ -237,19 +265,19 @@ void main(void)
       EEPROM_read(track_read_pos, &buffer[(BUFFER_SIZE >> 1)], (BUFFER_SIZE >> 1));
       buff2_empty = 0;
       track_read_pos += (BUFFER_SIZE >> 1);
-    }    
-        
+    }
+
     if (stat_timer == 0) {
       stat_timer = STAT_INTERVAL;
-      printf("be=%d, bp=%u, bts=%u, trp=%lld\n", buff_enabled, buff_pos, buff_total_samples, track_read_pos);
+      DEBUG_PRINTF("be=%d, bp=%u, bts=%u, trp=%lld\n", buff_enabled, buff_pos, buff_total_samples, track_read_pos);
     }
-    
+
     if (!buff_enabled) {
-      printf("Playback done\n");
+      UART1_TxString("Playback done\n");
       LED = 0;
       while (LOOP_SWITCH) {}
       SYS_Delay(300);
-      printf("Playback restart\n");
+      UART1_TxString("Playback restart\n");
       select_track();
     }
   }

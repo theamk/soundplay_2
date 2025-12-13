@@ -1,6 +1,8 @@
 #include "fw_hal.h"
-#include <stdio.h>
 #include "common.h"
+
+#ifdef DEBUG_OUT
+#include <stdio.h>
 
 // Diagnostic function
 void i2c_scan() {
@@ -22,6 +24,7 @@ void i2c_scan() {
   }
   printf("Total found: %d\n", found);
 }
+#endif
 
 void EEPROM_Init() {
   GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP); // WP

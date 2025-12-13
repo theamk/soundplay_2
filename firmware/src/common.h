@@ -7,6 +7,9 @@ void UART1_Init();
 // Call once on boot.
 void MaybeCheckUpload();
 
+// Major software version
+#define MAJOR_VERSION   "1"
+
 // **** eeprom.c ****
 
 // EEPROM settings, must match hardware installed
@@ -27,5 +30,14 @@ uint8_t EEPROM_write(uint32_t offset, uint8_t* buffer, uint16_t len);
 // A shared buffer (between serial port and music). Saves memory, and we only do one thing at a time.
 #define BUFFER_SIZE  256
 extern __xdata uint8_t buffer[BUFFER_SIZE];
+
+// printf's add quite a bit to code size, so don't emit them by default
+#define DEBUG_OUT
+
+#ifdef DEBUG_OUT
+#define DEBUG_PRINTF(...)  printf(__VA_ARGS__)
+#else
+#define DEBUG_PRINTF(...)
+#endif
 
 #endif
