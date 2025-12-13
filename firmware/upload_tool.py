@@ -21,7 +21,6 @@ import argparse
 import binascii
 import glob
 import logging
-import os
 import re
 import shlex
 import struct
@@ -40,7 +39,7 @@ PORTS = [
 
 BAUDRATE = 115200
 
-BOOT_TOKEN_RE = re.compile(r'\[\[theamk-soundplay2-v1-ready eeprom_size=(0x[0-9a-f]+) eeprom_page=(0x[0-9a-f]+)]]\n')
+BOOT_TOKEN_RE = re.compile(r'\[\[theamk-soundplay2-v1-ready ([^\]\n]+)]]\n')
 UNLOCK_TOKEN = '\nUNLOCK!'
 UNLOCK_DONE_TOKEN = '[UNLOCKED]\n'
 ERROR_CODES = {
@@ -73,190 +72,279 @@ def crc16_mcrf(byte_list, start=0xFFFF):
 
 assert crc16_mcrf(b'\xc8\x03\x77\xd8') == 0xd54d, '%X' % crc16_mcrf(b'\xc8\x03\x77\xd8')
 
-def send_command_nofail(st, command, size=0, offset=0, extra_data=None):
-    """Send (command, size, offs) command to device.
-    Returns (err, value) pair, where "err" is None if no error
+class BoardError(Exception):
+    """A custom exception class for BoardConnection class
+    Will have nice, descriptive message so can be shown without stack trace.
     """
-    st.timeout = 3
 
-    b = struct.pack('<BBHI', 0xC7, command, size, offset)
-    b += struct.pack('<H', crc16_mcrf(b))
-    b_text = binascii.b2a_hex(b, sep=' ').decode()
+class BoardConnection:
+    """A serial connection to soundplay_2 board"""
+    logger = logging.getLogger('board')
 
-    if extra_data:
-        b += extra_data + struct.pack('<H', crc16_mcrf(extra_data))
+    def __init__(self, port):
+        """Create object, find a port and open it. If port is missing, auto-detect.
+        Raises on error. Does not enter loader.
+        """
+        if port is None:
+            # Prefer earlier entry in list; if wildcards are present, sort first alphabetically
+            candidates = sum([sorted(glob.glob(x)) for x in PORTS], [])
+            self.logger.debug(f'Port candidates: {candidates!a}')
+            if not candidates:
+                raise BoardError('cannot find serial port, and none are specified')
+            port = candidates[0]
+            self.logger.info(f'Selected port {port!a} (out of {len(candidates)} candidates)')
 
-    logging.debug('TX command: (%d, 0x%X, 0x%X): %s%s' % (
-        command, size, offset, b_text,
-        f' + {len(extra_data)} bytes of extra_data' if extra_data else ''))
-    st.write(b)
+        self._st = serial.serial_for_url(port, baudrate=BAUDRATE)
+        self.props = None
 
-    resp = st.read(6)
-    resp_text = binascii.b2a_hex(resp, sep=' ').decode()
-    if len(resp) < 6:
-        logging.debug(f'RX response: timeout, {resp_text}')
-        return ('RX-TIMEOUT', len(resp))
+    def _send_command_nofail(self, command, size=0, offset=0, extra_data=None):
+        """Send (command, size, offs) command to device.
+        Returns (err, value) pair, where "err" is None if no error
+        """
+        self._st.timeout = 3
 
-    magic, err, val, crc = struct.unpack('<BBHH', resp)
-    crc_calc = crc16_mcrf(resp[:-2])
-    if crc != crc_calc:
-        logging.debug(f'RX response: bad CRC {crc_calc:04X} != {crc:04X}, {resp_text}')
-        return ('RX-BAD-CRC', 0)
-    if magic != 0xc8:
-        logging.debug(f'RX response: bad magic, {resp_text}')
-        return ('RX-BAD-MAGIC', 0)
-    if err != 0:
-        code_str = ERROR_CODES.get(err, 'ERR-%d' % err)
-        logging.debug(f'RX response: error {code_str} (0x{err:02X}), val 0x{val:04X}')
-        return (code_str, val)
-    logging.debug(f'RX response: success, val 0x{val:04X}')
-    return (None, val)
+        b = struct.pack('<BBHI', 0xC7, command, size, offset)
+        b += struct.pack('<H', crc16_mcrf(b))
+        b_text = binascii.b2a_hex(b, sep=' ').decode()
 
-def send_command(st, command, size=0, offset=0, extra_data=None):
-    """Send command, retrying as needed, raising exception on failure
-    Return response value"""
-    while True:
-        err, val = send_command_nofail(st, command, size=size, offset=offset, extra_data=extra_data)
-        if not err:
-            return val
+        if extra_data:
+            b += extra_data + struct.pack('<H', crc16_mcrf(extra_data))
 
-        # TODO handle retry here. don't forget to flush buffer!
+        self.logger.debug('TX command: (%d, 0x%X, 0x%X): %s%s' % (
+            command, size, offset, b_text,
+            f' + {len(extra_data)} bytes of extra_data' if extra_data else ''))
+        self._st.write(b)
 
-        raise Exception(
-            f'Remote error from command ({command}, 0x{size:X}, 0x{offset:X}): {err} (0x{val:X})')
+        resp = self._st.read(6)
+        resp_text = binascii.b2a_hex(resp, sep=' ').decode()
+        if len(resp) < 6:
+            self.logger.debug(f'RX response: timeout, {resp_text}')
+            return ('RX-TIMEOUT', len(resp))
+
+        magic, err, val, crc = struct.unpack('<BBHH', resp)
+        crc_calc = crc16_mcrf(resp[:-2])
+        if crc != crc_calc:
+            self.logger.debug(f'RX response: bad CRC {crc_calc:04X} != {crc:04X}, {resp_text}')
+            return ('RX-BAD-CRC', 0)
+        if magic != 0xc8:
+            self.logger.debug(f'RX response: bad magic, {resp_text}')
+            return ('RX-BAD-MAGIC', 0)
+        if err != 0:
+            code_str = ERROR_CODES.get(err, 'ERR-%d' % err)
+            self.logger.debug(f'RX response: error {code_str} (0x{err:02X}), val 0x{val:04X}')
+            return (code_str, val)
+        self.logger.debug(f'RX response: success, val 0x{val:04X}')
+        return (None, val)
 
 
-def cycle_and_unlock_device(st):
-    logger = logging.getLogger('unlock')
+    def send_command(self, command, size=0, offset=0, extra_data=None):
+        """Send command, retrying as needed, raising exception on failure
+        Return response value"""
+        while True:
+            err, val = self._send_command_nofail(command, size=size, offset=offset, extra_data=extra_data)
+            if not err:
+                return val
 
-    st.setDTR(1)  # Optional, Linux does this by default
-    time.sleep(0.1)
-    st.setDTR(0)
+            # TODO handle retry here. don't forget to flush buffer!
 
-    logger.info('Power cycled, waiting for device to respond')
+            raise Exception(
+                f'Remote error from command ({command}, 0x{size:X}, 0x{offset:X}): {err} (0x{val:X})')
 
-    st.timeout = 0.5
+    def enter_loader(self):
+        """Reboot device and enter programming mode.
+        Sets self.props, raises on exception
+        """
+        logger = self.logger.getChild('unlock')
 
-    while True:
-        line = st.readline().decode('latin1')
-        if line == '':
-            continue  # timeout
+        self._st.setDTR(1)  # Optional, Linux does this by default
+        time.sleep(0.1)
+        self._st.setDTR(0)
 
-        if mm := BOOT_TOKEN_RE.match(line):
-            logger.info(f'Got boot token: {line!a}')
-            break
-        if not line.strip():
-            logger.debug(f'Got empty line: {line!a}')
+        logger.info('Power cycled, waiting for device to respond')
+
+        self._st.timeout = 0.5
+
+        while True:
+            line = self._st.readline().decode('latin1')
+            if line == '':
+                continue  # timeout
+
+            if mm := BOOT_TOKEN_RE.match(line):
+                logger.info(f'Got boot token: {line!a}')
+                break
+            if not line.strip():
+                logger.debug(f'Got empty line: {line!a}')
+            else:
+                logger.info(f'Ignoring unexpected pre-unlock response: {line!a}')
+
+        self._st.write(UNLOCK_TOKEN.encode('latin1'))
+
+        while True:
+            line = self._st.readline().decode('latin1')
+            if line == '':
+                raise BoardError('Timed out waiting for unlock response')
+            if line == UNLOCK_DONE_TOKEN:
+                logger.debug(f'Unlocked configuration: {line!a}')
+                break
+            logger.warning(f'Ignoring unexpected unlock response: {line!a}')
+
+        # Parse "k1=v2 k2=v2" into dict
+        props = dict(kv.split("=", 1) for kv in mm.group(1).split())
+        # Ponvert known fields to int
+        props.update(eeprom_size=int(props['eeprom_size'], 16),
+                     eeprom_page=int(props['eeprom_page'], 16))
+        self.logger.info(f'Device props: {props!a}')
+        self.props = props
+
+    def ensure_stream_empty(self):
+        """Ensure stream is empty - should be called after any error to make sure there is no data left"""
+        self._st.timeout = 0.1
+        while True:
+            resp = self._st.read(64)
+            if not resp:
+                break
+            self.logger.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
+        self.ping()
+
+    def ping(self):
+        """Send no-op packet, get response back.
+        """
+        random_echo = int(time.time() * 100000) % 65536
+        self.logger.debug(f'Pinging device with 0x{random_echo:04X}')
+        value = self.send_command(CMD_PING, random_echo)
+        if value != random_echo:
+            raise Exception(f'Ping failed, sent 0x{random_echo:0x4X}, got 0x{value:04X}')
+
+    def _download_data_block(self, size, offset):
+        self.send_command(CMD_READ_MEM, size=size, offset=offset)
+        # If we are here, command got ack'ed. Read data.
+        resp = b''
+        self._st.timeout = 1
+
+        while len(resp) < (size + 2):
+            to_read = min(2048, size + 2 - len(resp))
+            block = self._st.read(to_read)
+            self.logger.debug(f'download got block, {to_read=}, len={len(block)}, prev={len(resp)}')
+            if not block:
+                raise Exception(f'read_data response: timeout, {offset=}, {size=}, so_far={len(resp)}')
+            resp += block
+
+        crc, = struct.unpack('<H', resp[-2:])
+        crc_calc = crc16_mcrf(resp[:-2])
+        if crc != crc_calc:
+            self.ensure_stream_empty()
+            # TODO should retry here
+            resp_text = '(%d)%s' % (len(resp), binascii.b2a_hex(resp[:8], sep=':').decode())
+            raise Exception(f'read data bad crc: {size=}, {crc:04X}!={crc_calc:04X}, {resp_text}')
+        return resp[:-2]
+
+
+    def download_raw(self, *, size=None, offset=0, name=None, verify=False):
+        """Download raw data from device.
+        If "name" is set, write to file with that name.
+        Also return the received data.
+        """
+        if size is None:
+            size = self.props['eeprom_size'] * 1024
+        fname = ('/dev/null' if name is None else
+                 '(stdout)' if name == '-' else
+                 name)
+
+        self.logger.info(f'Downloading {size} bytes at offset 0x{offset:X} to {fname!a}')
+
+        t0 = time.time()
+        data = b''
+        while len(data) < size:
+            # Download in smaller blocks so we can get CRC checks more frequently
+            data += self._download_data_block(size=min(1024, size - len(data)), offset=offset + len(data))
+            # TODO print progress here
+        dt = time.time() - t0
+        file_crc = crc16_mcrf(data)
+        data = data.rstrip(b'\xff')  # Strip empty data from end
+        self.logger.info(f'Downloaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec), {len(data)} non-empty bytes')
+
+        if verify:
+            crc = self.remote_crc_calc(size=size, offset=offset)
+            if file_crc != crc:
+                self.logger.info(f'Calculated local CRC of downloaded data: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
+                raise Exception('CRC mismatch after download_raw')
+
+        if name == '-':
+            sys.stdout.buffer.write(data)
         else:
-            logger.info(f'Ignoring unexpected pre-unlock response: {line!a}')
+            with open(fname, 'wb') as fout:
+                fout.write(data)
+        return data
 
-    st.write(UNLOCK_TOKEN.encode('latin1'))
-
-    while True:
-        line = st.readline().decode('latin1')
-        if line == '':
-            logger.error('FATAL: timed out waiting for unlock response')
-            return 1
-        if line == UNLOCK_DONE_TOKEN:
-            logger.debug(f'Unlocked configuration: {line!a}')
-            break
-        logger.warning(f'Ignoring unexpected unlock response: {line!a}')
-
-    return dict(eeprom_size=int(mm.group(1), 16), eeprom_page=int(mm.group(2), 16))
+    def download_header(self):
+        """Download start of eeprom, where header is.
+        Print debug info about it
+        """
+        self.logger.info('Checking existing EEPROM content')
+        data = self._download_data_block(size=HEADER_MAX_LEN, offset=0)
+        for k, v in decode_header(data).items():
+            self.logger.info(f"  {k} = {v}")
 
 
-def download_data_block(st, size, offset):
-    send_command(st, CMD_READ_MEM, size=size, offset=offset)
-    # Command got ack'ed. Read data.
+    def remote_crc_calc(self, size, offset):
+        """Calculate CRC of the specified region of remote flash"""
+        if size < 65536:
+            return self.send_command(CMD_CALC_CRC, size=size, offset=offset)
+        if size & 0xFF:
+            raise Exception(f'Invalid size for crc_calc: {size=}, {offset=}')
 
-    resp = b''
-    st.timeout = 1
+        # TODO this can time out if data is big.. Can we do it in parts?
+        crc = self.send_command(CMD_CALC_CRC256, size=(size >> 8), offset=offset)
 
-    while len(resp) < (size + 2):
-        to_read = min(2048, size + 2 - len(resp))
-        block = st.read(to_read)
-        logging.debug(f'download got block, {to_read=}, len={len(block)}, prev={len(resp)}')
-        if not block:
-            raise Exception(f'read_data response: timeout, {offset=}, {size=}, so_far={len(resp)}')
-        resp += block
-
-    crc, = struct.unpack('<H', resp[-2:])
-    crc_calc = crc16_mcrf(resp[:-2])
-    if crc != crc_calc:
-        ensure_stream_empty(st)
-        # TODO should retry here
-        resp_text = '(%d)%s' % (len(resp), binascii.b2a_hex(resp[:8], sep=':').decode())
-        raise Exception(f'read data bad crc: {size=}, {crc:04X}!={crc_calc:04X}, {resp_text}')
-    return resp[:-2]
+        maybe_empty = ''
+        if crc == crc16_mcrf([0xff] * size):
+            maybe_empty = " (IT'S EMPTY)"
+        self.logger.info(f'Calculated remote CRC of (0x{offset:X}+{size}): 0x{crc:04X}{maybe_empty}')
+        return crc
 
 
-def do_download(st, props, size, offset, name):
-    if size is None:
-        size = props['eeprom_size'] * 1024
-    fname = ('/dev/null' if name is None else
-             '(stdout)' if name == '-' else
-             name)
+    def upload(self, *, data, offset=0, verify=False):
+        """Upload raw stream to the device
+        Raises on error.
+        """
+        logger = self.logger.getChild('upload')
+        size = len(data)
+        logger.info(f'Will upload {size} bytes at offset 0x{offset:X}')
+        t0 = time.time()
+        uploaded = 0
+        while uploaded < size:
+            # Upload in required blocks
+            block_len = min(size - uploaded, self.props['eeprom_page'])
+            self.send_command(CMD_WRITE_MEM, size=block_len, offset=offset + uploaded,
+                              extra_data=data[uploaded:uploaded + block_len])
 
-    logging.info(f'Downloading {size} bytes at offset 0x{offset:X} to {fname!a}')
+            uploaded += block_len
+            # TODO print progress here
 
-    t0 = time.time()
-    data = b''
-    while len(data) < size:
-        # Download in smaller blocks so we can get CRC checks more frequently
-        data += download_data_block(st, size=min(1024, size - len(data)), offset=offset + len(data))
-        # TODO print progress here
-    dt = time.time() - t0
-    data = data.rstrip(b'\xff')  # Strip empty data from end
-    logging.info(f'Downloaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec), {len(data)} non-empty bytes')
+        dt = time.time() - t0
+        logger.info(f'Uploaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec)')
 
-    if name == '-':
-        sys.stdout.buffer.write(data)
-    else:
-        with open(fname, 'wb') as fout:
-            fout.write(data)
-    return data
+        # Give EEPROM time to finish writing, in case we want to do "check" next
+        # TODO: this should really be on firmware side.... perhaps special "write end" command?
+        time.sleep(0.01)
 
-
-def remote_crc_calc(st, size, offset):
-    if size < 65536:
-        return send_command(st, CMD_CALC_CRC, size=size, offset=offset)
-    if size & 0xFF:
-        raise Exception(f'Invalid size for crc_calc: {size=}, {offset=}')
-    return send_command(st, CMD_CALC_CRC256, size=(size >> 8), offset=offset)
+        if verify:
+            crc = self.remote_crc_calc(size=len(data), offset=offset)
+            file_crc = crc16_mcrf(data)
+            if file_crc != crc:
+                logger.info(f'Calculated remote CRC of uploaded data: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
+                raise Exception('CRC mismatch after upload')
 
 
-def ensure_stream_empty(st):
-    st.timeout = 0.1
-    while True:
-        resp = st.read(64)
-        if not resp:
-            break
-        logging.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
+HEADER_MAX_LEN = 256
 
-def do_upload(st, *, data, props, offset):
-    logger = logging.getLogger('upload')
-    size = len(data)
-    logger.info(f'Will upload {size} bytes at offset 0x{offset:X}')
-    t0 = time.time()
-    uploaded = 0
-    while uploaded < size:
-        # Upload in required blocks
-        block_len = min(size - uploaded, props['eeprom_page'])
-        send_command(st, CMD_WRITE_MEM, size=block_len, offset=offset + uploaded,
-                     extra_data=data[uploaded:uploaded + block_len])
+def read_input(filename, *, size=None):
+    """
+    Read input filename and generate raw stream (flash contents), including partition
+    table.
 
-        uploaded += block_len
-        # TODO print progress here
-
-    dt = time.time() - t0
-    logging.info(f'Uploaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec)')
-
-    # Give EEPROM time to finish writing, in case we want to do "check" next
-    # TODO: this should really be on firmare side.... perhaps special "write end" command?
-    time.sleep(0.01)
-
-
-def _read_input(filename, size):
+    @returns bytes, a flash memory contents
+    """
     logger = logging.getLogger('read_input')
 
     if filename.endswith('.raw'):
@@ -298,35 +386,48 @@ def _read_input(filename, size):
     data = struct.pack('<LL', len(data), 0).ljust(256, b'\xff') + data
     return data
 
+def decode_header(data):
+    """Given raw data (either full or initial bytes, extract and decode headers"""
+
+    blen, bflag = struct.unpack_from("<LL", data)
+    return dict(
+        file1_len=blen,
+        file1_seconds=(blen / 8000),
+        flag=bflag
+    )
+
 
 def main():
     parser = argparse.ArgumentParser()
 
     parser.add_argument('name', nargs='?',
-                        help='Filename(s) to work on')
+                        help='Input filename')
 
     parser.add_argument('-P', '--serial-port',
                         help='Serial port name')
     parser.add_argument('-v', '--verbose', action='store_true')
 
-    udgroup = parser.add_mutually_exclusive_group()
-    udgroup.add_argument('--download-raw', action='store_true',
-                        help='Read remote flash contents, store as .raw file')
-    udgroup.add_argument('-u', '--upload', action='store_true',
-                         help='Upload given file to flash')
-    udgroup.add_argument('--convert-to-raw', action='store_true',
-                         help='Convert input files to raw, print to stdout')
-    udgroup.add_argument('--play-locally', action='store_true',
-                         help='Test quality: play file on local PC')
+    actgroup = parser.add_argument_group('Action').add_mutually_exclusive_group()
+    actgroup.add_argument('--info', action='store_true',
+                          help='Read remote info, show on screen (default if no args are given)')
+    actgroup.add_argument('--download-raw', metavar='NAME',
+                          help='Read remote flash contents, store as .raw file with given name')
+    actgroup.add_argument('--upload', action='store_true',
+                          help='Upload given file to flash (default if filename is given)')
+    actgroup.add_argument('--convert-to-raw', action='store_true',
+                          help='Convert input files to raw, print to stdout')
+    actgroup.add_argument('--play-locally', action='store_true',
+                          help='Test quality: play file on local PC')
+    actgroup.add_argument('--remote-crc', action='store_true',
+                          help='Calculate CRC of remote area')
 
-    parser.add_argument('-c', '--check', action='store_true',
-                        help='Compare input data to the flash')
-
+    parser.add_argument('-c', '--verify', action='store_true',
+                        help='After upload/download, verify flash crc32')
     parser.add_argument('--size', type=int,
                         help='Override size (default whole flash for read, input size for write)')
     parser.add_argument('--offset', type=int, default=0,
                         help='Set remote (EEPROM) offset (default 0). Does not apply to file.')
-
+    # TODO: --restart - restart device after command (will start audio playback)
 
     args = parser.parse_args()
     if (args.upload or args.convert_to_raw) and not args.name:
@@ -338,9 +439,21 @@ def main():
         format="[%(relativeCreated)5d %(levelname).1s] %(name)s: %(message)s"
     )
 
+    want_read = (args.convert_to_raw or args.play_locally or args.upload)
+    if args.info or args.download_raw:
+        if args.name is not None:
+            parser.error('This option does not accept filename')
+    elif want_read:
+        if not args.name:
+            parser.error('Input filename missing')
+    elif args.name:  # No options, but filename is specified
+        logging.debug('No action given, but have a filename - assuming upload')
+        args.upload = True
+        want_read = True
+
     data = None
-    if (args.convert_to_raw or args.play_locally or args.upload):
-        data = _read_input(args.name, size=args.size)
+    if want_read:
+        data = read_input(args.name, size=args.size)
 
     if args.convert_to_raw:
         sys.stdout.buffer.write(data)
@@ -352,58 +465,32 @@ def main():
         result = subprocess.run(cmd, input=data)
         return result.returncode
 
-    port = args.serial_port
-    if port is None:
-        # Prefer earlier entry in list; if wildcards are present, sort first alphabetically
-        candidates = sum([sorted(glob.glob(x)) for x in PORTS], [])
-        logging.debug(f'Port candidates: {candidates!a}')
-        if not candidates:
-            raise SystemExit('Fatal: cannot find serial port, and none are specified')
-        port = candidates[0]
-        logging.info(f'Selected port {port!a} (out of {len(candidates)} candidates)')
+    conn = BoardConnection(port=args.serial_port)
+    conn.enter_loader()
+    conn.ping()
 
-    st = serial.serial_for_url(port, baudrate=BAUDRATE)
-
-    props = cycle_and_unlock_device(st)
-    logging.info(f'Device props: {props!a}')
-
-    random_echo = 30053
-    value = send_command(st, CMD_PING, random_echo)
-    assert value == random_echo
+    # Always show previous board state
+    conn.download_header()
 
     if args.download_raw:
-        data = do_download(st, props=props,
-                           size=args.size, offset=args.offset, name=args.name)
+        conn.download_raw(
+            size=args.size, offset=args.offset, name=args.download_raw, verify=args.verify)
 
     if args.upload:
-        do_upload(st, data=data, props=props, offset=args.offset)
+        conn.upload(data=data, offset=args.offset, verify=args.verify)
 
-    if args.check:
-        size = args.size
-        if data:
-            size = len(data)
-        elif size is None:
-            if not args.name:
-                parser.error('--check needs either --size or --name args')
-            size = os.path.getsize(args.name)
+    if args.remote_crc:
+        if args.size is None:
+            parser.error('--remote-crc needs --size arg')
+        conn.remote_crc_calc(size=args.size, offset=args.offset)
 
-        crc = remote_crc_calc(st, size=size, offset=args.offset)
-        maybe_empty = ''
-        if crc == crc16_mcrf([0xff] * size):
-            maybe_empty = " (IT'S EMPTY)"
-        logging.info(f'Calculated remote CRC of (0x{args.offset:X}+{size}): 0x{crc:04X}{maybe_empty}')
-
-        if data:
-            file_crc = crc16_mcrf(data)
-            if file_crc != crc:
-                logging.info(f'Calculated local CRC of {args.name!a}: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
-                raise Exception('File CRC mismatch')
-            logging.info(f'Calculated local CRC of {args.name!a}: CRC matches')
-
-    ensure_stream_empty(st)
+    conn.ensure_stream_empty()
     logging.info('Done')
     return 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BoardError as e:
+        raise SystemExit(f'Fatal: {e}') from None
