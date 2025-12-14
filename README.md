@@ -41,3 +41,12 @@ Testing notes:
 - Tried 2 speakers:
    20mm dia/15mm pin spacing - ok, very distored on high volumes
    35mm dia/20mm pin spacing - much better at any volume, worth extra $
+- I've accidentally ordered STC8H1K17T instead of STC8H1K17
+   Turns out they have different pinout of left side (I2C port)!
+   Lucky for me, they ran out of -T model, and 2/5 board had part I want
+
+Things to fix
+- Volume control should be 3/4 position switch - or maybe make it "soft"?
+  (need to scope)
+- Fix MCU part number
+- Maybe make A/B inputs more robust? For example add diode so one can power through them.

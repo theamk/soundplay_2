@@ -27,10 +27,9 @@ void i2c_scan() {
 #endif
 
 void EEPROM_Init() {
-  GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP); // WP
-  GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); // SDA
-  GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); // SCL
-  P13 = 1; // write protect: write disabled
+  EEPROM_WP = 1; // write protect: write disabled
+  EEPROM_WP_INIT();
+  I2C_HW_PINS_INIT();
   I2C_SetWorkMode(I2C_WorkMode_Master);
   I2C_SetClockPrescaler(0x20); // I2C clock = FOSC / 2 / (__prescaler__ * 2 + 4)
   I2C_SetPort(I2C_AlterPort_P15_P14);
@@ -38,7 +37,6 @@ void EEPROM_Init() {
   //while (1) { i2c_scan(); SYS_Delay(1000);  }
 
   // TODO: looks like WP is not working (writing always enabled), debug this
-
 }
 
 void EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len) {

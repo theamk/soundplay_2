@@ -43,9 +43,6 @@ pinout:
 
 #include "vox_adpcm.h"
 
-#define AMP_OFF   P37
-#define LOOP_SWITCH P35
-
 // How often to print stat interval
 #define STAT_INTERVAL   20
 
@@ -174,13 +171,13 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 
 void GPIO_Init() {
   LED = 1; // blink on boot
-  GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP); // LED
+  LED_INIT(); // LED
 
-  AMP_OFF = 1; // turn on amp
-  GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); // AMP_OFF
+  AMP_OFF = 1; // turn off amp
+  AMP_OFF_INIT();
 
-  LOOP_SWITCH = 1;
-  GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD); // LOOP_SWITCH
+  LOOP_SWITCH = 1; // enable pull-up
+  LOOP_SWITCH_INIT();
 }
 
 

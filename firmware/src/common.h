@@ -25,8 +25,6 @@ uint8_t EEPROM_write(uint32_t offset, uint8_t* buffer, uint16_t len);
 
 // **** common stuff ****
 
-#define LED       P12
-
 // A shared buffer (between serial port and music). Saves memory, and we only do one thing at a time.
 #define BUFFER_SIZE  256
 extern __xdata uint8_t buffer[BUFFER_SIZE];
@@ -39,5 +37,34 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #else
 #define DEBUG_PRINTF(...)
 #endif
+
+// **** pinout ****
+#if 1
+// STC8H1K17 chip - what's on PCB
+#define LED       P12
+#define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP)
+#define CHIP_MAGIC  0xF737
+#define I2C_HW_PINS_INIT() \
+  GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); /* SDA */ \
+  GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); /* SCL */
+
+#else
+// STC8H1K17T chip - accidentally installed in rev1
+#  define LED       P14
+#  define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_Output_PP)
+#  define CHIP_MAGIC  0xF847
+// TODO: Hardware I2C is on wrong pins, need to switch to software ones
+#endif // chip type
+
+#define AMP_OFF   P37
+#define AMP_OFF_INIT() GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP)
+
+#define LOOP_SWITCH P35
+#define LOOP_SWITCH_INIT() GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD)
+
+#define EEPROM_WP  P13
+#define EEPROM_WP_INIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP)
+
+// there is also PWM pin init (1.0) in PWM_Init
 
 #endif
