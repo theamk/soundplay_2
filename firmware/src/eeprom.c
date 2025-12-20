@@ -39,6 +39,13 @@ void EEPROM_Init() {
   // TODO: looks like WP is not working (writing always enabled), debug this
 }
 
+void EEPROM_Shutdown() {
+  // EEPROM has pull-downs on all inputs, so we need to float pins
+  I2C_SetEnabled(HAL_State_OFF);
+  EEPROM_WP_DEINIT();
+  I2C_HW_PINS_DEINIT();
+}
+
 void EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len) {
   // eeproms >64KB appear as multiple I2C devices
   I2C_Read16BitAddr(EEPROM_ADDR + 2 * ((offset >> 16) & 0xff), offset & 0xffff, buffer, len);

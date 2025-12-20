@@ -20,6 +20,7 @@ void MaybeCheckUpload();
 #define EEPROM_ADDR    0xA0
 
 void EEPROM_Init();
+void EEPROM_Shutdown(); // do to save power
 void EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len);
 uint8_t EEPROM_write(uint32_t offset, uint8_t* buffer, uint16_t len);
 
@@ -47,6 +48,9 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #define I2C_HW_PINS_INIT() \
   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); /* SDA */ \
   GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); /* SCL */
+#define I2C_HW_PINS_DEINIT() \
+  GPIO_P1_SetMode(GPIO_Pin_4|GPIO_Pin_5, GPIO_Mode_Input_HIP); P14 = 0; P15 = 0;
+
 
 #else
 // STC8H1K17T chip - accidentally installed in rev1
@@ -62,8 +66,12 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #define LOOP_SWITCH P35
 #define LOOP_SWITCH_INIT() GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD)
 
+#define SETUP_BTN P33
+#define SETUP_BTN_INIT() GPIO_P3_SetMode(GPIO_Pin_3, GPIO_Mode_InOut_QBD)
+
 #define EEPROM_WP  P13
 #define EEPROM_WP_INIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP)
+#define EEPROM_WP_DEINIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Input_HIP); EEPROM_WP = 0;
 
 // there is also PWM pin init (1.0) in PWM_Init
 

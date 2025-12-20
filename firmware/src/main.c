@@ -91,6 +91,10 @@ void Timer0_Init() {
     TIM_Timer0_SetRunState(HAL_State_ON);
 }
 
+// No-op interrupts - we only enable them so we can exit sleep
+INTERRUPT(Int0_Routine, EXTI_VectInt0) { }
+INTERRUPT(Int1_Routine, EXTI_VectInt1) { }
+
 __data uint8_t dc8 = 0;
 
 uint16_t delay_samples = 0;
@@ -176,8 +180,15 @@ void GPIO_Init() {
   AMP_OFF = 1; // turn off amp
   AMP_OFF_INIT();
 
-  LOOP_SWITCH = 1; // enable pull-up
   LOOP_SWITCH_INIT();
+  LOOP_SWITCH = 1; // enable pull-up
+
+  SETUP_BTN_INIT();
+  SETUP_BTN = 1;
+
+  // SETUP_BTN is P33, a.k.a INT1. Enable interrupt
+  EXTI_Int1_SetTrigByFall;
+  EXTI_Int1_SetIntState(1);
 }
 
 
@@ -246,8 +257,9 @@ void main(void)
   // If we are here, no need to upload.. Start playback
   PWM_Init();
   Timer0_Init();
+  
   select_track();
-
+  
   LED = 1;
 
   while (1) {
@@ -270,10 +282,20 @@ void main(void)
     }
 
     if (!buff_enabled) {
-      UART1_TxString("Playback done\n");
       LED = 0;
-      while (LOOP_SWITCH) {}
-      SYS_Delay(300);
+      if (LOOP_SWITCH) {
+        UART1_TxString("Playback done, sleeping\n");
+        EEPROM_Shutdown();
+        PWMA_PWM1_SetCaptureCompareValue(0);
+        SYS_Delay(10); // pass few PWM cycles
+        while (SETUP_BTN) {
+          PCON = 0x02; // got to sleep mode
+        }
+        EEPROM_Init();
+      } else {
+        UART1_TxString("Playback done, will restart\n");
+        SYS_Delay(300);
+      }
       UART1_TxString("Playback restart\n");
       select_track();
     }
