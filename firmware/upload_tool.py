@@ -417,12 +417,14 @@ def read_input(filename, *, size=None):
 
     # Not a raw mode, parse with "sox"
     cmd = ['sox', filename] + '-b 8 -c1 -r8k -t raw - gain -n -1 highpass 10 lowpass 4000'.split()
+    if logger.isEnabledFor(logging.DEBUG):
+        cmd.insert(1, '-V3')
     logger.info('Running: ' + shlex.join(cmd))
     result = subprocess.run(cmd, stdout=subprocess.PIPE)
     if result.returncode:
         raise SystemExit(f'FATAL: could not convert input file ({result.returncode})')
     data = result.stdout
-    logger.info(f'Converted {filename}, got {len(data)} bytes of data')
+    logger.info(f'Converted {filename}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
 
     header = HEADER_STRUCT.pack(
         HEADER_MAGIC,
@@ -545,9 +547,9 @@ def main():
         data = read_input(args.name, size=args.size)
 
     if args.convert_to_raw:
-        self.logger.info('Generated new raw file')
+        logging.info('Generated new raw file')
         for k, v in decode_header(data).items():
-            self.logger.info(f"  {k} = {v}")
+            logging.info(f"  {k} = {v}")
         sys.stdout.buffer.write(data)
         return
 

@@ -102,7 +102,7 @@ __data volatile uint8_t buff2_empty = 0;
 __data volatile uint8_t buff_enabled = 0;
 __data volatile uint16_t buff_total_samples = 0;
 
-__data uint8_t track_mode = 0;
+__data uint8_t track_mode = 0; // 0=unsigned u8, 1=vox-adpcm (4 bits/sample)
 __data uint32_t track_end;
 __data uint32_t track_read_pos = 0; // flash reading position
 
@@ -143,8 +143,8 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
     int16_t dc16 = vox_adpcm_decode(buffer[buff_pos]);
     dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits
   } else {
-    // No compression
-    dc8 = buffer[buff_pos] + 128;
+    // No compression, raw unsigned values
+    dc8 = buffer[buff_pos];
   }
   uint8_t sw2_save = P_SW2; // preserve SXFX_* state
   PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
