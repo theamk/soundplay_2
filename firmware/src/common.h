@@ -64,10 +64,17 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #define AMP_OFF_INIT() GPIO_P3_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP)
 
 #define LOOP_SWITCH P35
-#define LOOP_SWITCH_INIT() GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD)
+#define LOOP_SWITCH_INIT() LOOP_SWITCH = 1; GPIO_P3_SetMode(GPIO_Pin_5, GPIO_Mode_InOut_QBD)
 
 #define SETUP_BTN P33
-#define SETUP_BTN_INIT() GPIO_P3_SetMode(GPIO_Pin_3, GPIO_Mode_InOut_QBD)
+#define SETUP_BTN_INIT() SETUP_BTN = 1; GPIO_P3_SetMode(GPIO_Pin_3, GPIO_Mode_InOut_QBD)
+
+#define AUXA_PIN  P32
+#define AUXB_PIN  P36
+// For noise immunity reasons, enable pull-up on AUXA/AUXB
+#define AUX_INIT() \
+  AUXA_PIN=1; AUXB_PIN=1; GPIO_P3_SetMode(GPIO_Pin_2|GPIO_Pin_6, GPIO_Mode_Input_HIP); \
+  GPIO_SetPullUp(GPIO_Port_3, GPIO_Pin_2|GPIO_Pin_6, 1);
 
 #define EEPROM_WP  P13
 #define EEPROM_WP_INIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP)

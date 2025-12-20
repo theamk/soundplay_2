@@ -94,6 +94,7 @@ void Timer0_Init() {
 // No-op interrupts - we only enable them so we can exit sleep
 INTERRUPT(Int0_Routine, EXTI_VectInt0) { }
 INTERRUPT(Int1_Routine, EXTI_VectInt1) { }
+INTERRUPT(Int2_Routine, EXTI_VectInt2) { }
 
 __data uint8_t dc8 = 0;
 
@@ -181,14 +182,15 @@ void GPIO_Init() {
   AMP_OFF_INIT();
 
   LOOP_SWITCH_INIT();
-  LOOP_SWITCH = 1; // enable pull-up
-
   SETUP_BTN_INIT();
-  SETUP_BTN = 1;
+  AUX_INIT();
 
   // SETUP_BTN is P33, a.k.a INT1. Enable interrupt
-  EXTI_Int1_SetTrigByFall;
-  EXTI_Int1_SetIntState(1);
+  EXTI_Int1_SetTrigByFall;  EXTI_Int1_SetIntState(1);
+  // AUX_A is P32, a.k.a INT0. Enable it too
+  EXTI_Int0_SetTrigByFall;  EXTI_Int0_SetIntState(1);
+  // AUX_B is P36, a.k.a INT2. This one only supports falling edge.
+  EXTI_Int2_SetIntState(1);
 }
 
 
@@ -257,14 +259,13 @@ void main(void)
   // If we are here, no need to upload.. Start playback
   PWM_Init();
   Timer0_Init();
-  
+
   select_track();
-  
+
   LED = 1;
 
   while (1) {
     // Reload buffers
-
     if (buff1_empty) {
       EEPROM_read(track_read_pos, &buffer[0], (BUFFER_SIZE >> 1));
       buff1_empty = 0;
@@ -288,7 +289,10 @@ void main(void)
         EEPROM_Shutdown();
         PWMA_PWM1_SetCaptureCompareValue(0);
         SYS_Delay(10); // pass few PWM cycles
-        while (SETUP_BTN) {
+        while (1) {
+          DEBUG_PRINTF("Sleep LOOPSW=%d SETUP=%x AUXA=%d AUXB=%d\n", LOOP_SWITCH, SETUP_BTN, AUXA_PIN, AUXB_PIN);
+          if (!SETUP_BTN) { break; } // SETUP pressed
+          if (!AUXA_PIN || !AUXB_PIN) { break; } // AUX_A/AUX_B went down
           PCON = 0x02; // got to sleep mode
         }
         EEPROM_Init();
