@@ -195,7 +195,13 @@ void GPIO_Init() {
 
 
 void select_track() {
-  EEPROM_read(0, &buffer[0], 128);
+  uint8_t err = EEPROM_read(0, &buffer[0], 128);
+  if (err) {
+    DEBUG_PRINTF("EEPROM READ FAIL: %d\n", err);
+    SYS_Delay(1000);
+    return;
+  }
+  
   // Header format:
   //  4 bytes "magic"
   // Repeat (for now, only 1 copy is supported):

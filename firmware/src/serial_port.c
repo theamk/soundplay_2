@@ -208,9 +208,13 @@ void MaybeCheckUpload() {
       send_response(ERR_OK, 0);
     }; break;
     case CMD_WRITE_END: {
-      // TODO: we should be waiting for eeprom to start ack'ing the data here, not doing a fixed delay
-      SYS_Delay(10);
-      send_response(ERR_OK, 0);
+      // Write done, poll until it responds again (EEPROM_write does this for us)
+      uint8_t err = EEPROM_write(0, buffer, 0);
+      if (err) {
+        send_response(ERR_FAILED, err);
+      } else {
+        send_response(ERR_OK, 0);
+      }
     }; break;
     case CMD_ERASE: {
       if (len > BUFFER_SIZE) {
@@ -223,18 +227,34 @@ void MaybeCheckUpload() {
         send_response(ERR_FAILED, result);
         break;
       }
-      // TODO: we should be waiting for eeprom to start ack'ing the data here, not doing a fixed delay
-      SYS_Delay(5);
       send_response(ERR_OK, 0);
     }; break;
     case CMD_READ_MEM: {
       // TODO: rewrite in "streaming" fashion, overlaying i2c and serial and crc calc
-      send_response(ERR_OK, 0);
+      ; // <-- sdcc compiler bu workaround
       uint16_t todo = len;
       crc16 = 0xffff;
+      uint8_t need_response = 1;
+
       while (todo) {
         uint16_t block = (todo > BUFFER_SIZE) ? BUFFER_SIZE : todo;
-        EEPROM_read(offset, buffer, block);
+        uint8_t err = EEPROM_read(offset, buffer, block);
+        if (need_response) {
+          // Send response after 1st successful command
+          if (err) {
+            send_response(ERR_FAILED, err);
+            break;
+          }
+          send_response(ERR_OK, 0);
+          need_response = 0;
+          crc16 = 0xffff;
+        } else if (err) {
+          // Got error mid-read - can't return error, protocol expectes buffer. Fill with marker.
+          for (uint16_t i=0; i<block; i++) {
+            buffer[i] = 0xEE;
+          }
+        };
+
         for (uint16_t i=0; i<block; i++) {
           uint8_t val = buffer[i];
           UART1_TxChar(val); crc16_update(val);
@@ -242,8 +262,10 @@ void MaybeCheckUpload() {
         todo -= block;
         offset += block;
       }
-      UART1_TxChar(crc16 & 0xFF);
-      UART1_TxChar(crc16 >> 8);
+      if (!todo) { // not an error exit
+        UART1_TxChar(crc16 & 0xFF);
+        UART1_TxChar(crc16 >> 8);
+      }
     }; break;
     case CMD_CALC_CRC: case CMD_CALC_CRC_INC: {
       // TODO: rewrite in streaming fashion, so we overlay I2C and crc calc
@@ -257,15 +279,19 @@ void MaybeCheckUpload() {
         }
         crc16 = ((uint16_t)buffer[1] << 8) | buffer[0];
       }
-
+      uint8_t read_err = 0;
       while (todo != 0) {
         uint16_t block = (todo > BUFFER_SIZE) ? BUFFER_SIZE : todo;
-        EEPROM_read(offset, buffer, block);
+        read_err = EEPROM_read(offset, buffer, block);
+        if (read_err) { break; }
         for (uint16_t i=0; i<block; i++) {
           crc16_update(buffer[i]);
         }
         todo -= block;
         offset += block;
+      }
+      if (read_err) {
+        send_response(ERR_FAILED, read_err);
       }
       send_response(ERR_OK, crc16);
     }; break;

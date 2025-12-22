@@ -269,7 +269,8 @@ class BoardConnection:
         dt = time.time() - t0
         file_crc = crc16_mcrf(data)
         data = data.rstrip(b'\xff')  # Strip empty data from end
-        self.logger.info(f'Downloaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec), {len(data)} non-empty bytes')
+        self.logger.info(f'Downloaded {size} bytes in {dt:.2f} sec ({size/1024.0/dt:.1f} KB/sec), ' +
+                         f'{len(data)} non-empty bytes')
 
         if verify:
             crc = self.remote_crc_calc(size=size, offset=offset)
@@ -299,6 +300,7 @@ class BoardConnection:
         crc = None
         self.logger.info(f'Calculating CRC of {size} bytes at offset 0x{offset:X}')
         todo, pos = size, offset
+        t0 = time.time()
         while todo > 0:
             step = min(todo, 256)
             if crc is None:
@@ -310,10 +312,12 @@ class BoardConnection:
             todo -= step
             pos += step
 
+        dt = time.time() - t0
         maybe_empty = ''
         if crc == crc16_mcrf([0xff] * size):
             maybe_empty = " (IT'S EMPTY)"
-        self.logger.info(f'Calculated remote CRC of (0x{offset:X}+{size}): 0x{crc:04X}{maybe_empty}')
+        self.logger.info(f'Calculated remote CRC of (0x{offset:X}+{size}) in {dt:.2f}sec '
+                         f'({size/1024.0/dt:.1f} KB/sec): 0x{crc:04X}{maybe_empty}')
         if expect_empty and not maybe_empty:
             raise BoardError("Erase failed - some data remains")
         return crc
@@ -339,7 +343,7 @@ class BoardConnection:
             # TODO print progress here
 
         dt = time.time() - t0
-        logger.info(f'Uploaded {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec)')
+        logger.info(f'Uploaded {size} bytes in {dt:.2f} sec ({size/1024.0/dt:.1f} KB/sec)')
 
         # Give EEPROM time to finish writing, in case there are more commands
         self.send_command(CMD_WRITE_END, size=0, offset=0)
@@ -368,8 +372,11 @@ class BoardConnection:
             todo -= step
             pos += step
 
+        # Give EEPROM time to finish writing, in case there are more commands
+        self.send_command(CMD_WRITE_END, size=0, offset=0)
+
         dt = time.time() - t0
-        self.logger.info(f'Erased {size} bytes in {dt:.2f} sec ({size/dt:.1f}kB/sec)')
+        self.logger.info(f'Erased {size} bytes in {dt:.2f} sec ({size/1024.0/dt:.1f} KB/sec)')
 
         if verify:
             self.remote_crc_calc(size=size, offset=offset, expect_empty=True)
@@ -455,28 +462,29 @@ def decode_header(data):
             summary='Device empty',
             ok=False
         )
-    magic, file1_flag, file1_no, file1_start, file1_size, padding = HEADER_STRUCT.unpack_from(data)
+    magic, file1_flag, file1_no, file1_start, file1_size, _padding = HEADER_STRUCT.unpack_from(data)
     if magic != HEADER_MAGIC:
         return dict(
             summary=f'Invalid data, magic does not match (0x{magic:08X})',
-            raw_data=binascii.b2a_hex(data[:32], sep=':'),
+            raw_data=binascii.b2a_hex(data[:32], sep=':').decode(),
             ok=False
         )
-    file1_len_sec = (file1_size / 8000)
+    file1_len_sec = file1_size / 8000
     file1_name = data[file1_no:].split(b'\x00')[0].strip(b'\xff').decode('utf-8', errors='backslashreplace')
 
     summary = f"{file1_name!a} ({file1_len_sec:.1f} sec)"
     return dict(
         summary=summary,
         ok=True,
-        files=[dict(name=file1_name, size=file1_size, seconds=file1_len_sec, flag=file1_flag)]
+        files=[dict(name=file1_name, size=file1_size, start=file1_start, seconds=file1_len_sec, flag=file1_flag)]
     )
 
 
 def play_data_locally(data):
     """Given "data", play it on local machine
     """
-    hinfo = decode_header(data)
+    # TODO: check header from hinfo
+    _hinfo = decode_header(data)
     cmd = 'play -t raw -r 8k -c1 -b8 -es -'.split()
     logging.info('Running: ' + shlex.join(cmd))
     result = subprocess.run(cmd, input=data[256:])

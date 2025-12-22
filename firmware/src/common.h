@@ -21,7 +21,8 @@ void MaybeCheckUpload();
 
 void EEPROM_Init();
 void EEPROM_Shutdown(); // do to save power
-void EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len);
+// return 0 for OK, non-zero for error
+uint8_t EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len);
 uint8_t EEPROM_write(uint32_t offset, uint8_t* buffer, uint16_t len);
 
 // **** common stuff ****
@@ -40,7 +41,7 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #endif
 
 // **** pinout ****
-#if 1
+#if defined(REAL_MCU_STC8H1K17)
 // STC8H1K17 chip - what's on PCB
 #define LED       P12
 #define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP)
@@ -51,13 +52,36 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #define I2C_HW_PINS_DEINIT() \
   GPIO_P1_SetMode(GPIO_Pin_4|GPIO_Pin_5, GPIO_Mode_Input_HIP); P14 = 0; P15 = 0;
 
+#define EEPROM_WP  P13
+#define EEPROM_WP_INIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP)
+#define EEPROM_WP_DEINIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Input_HIP); EEPROM_WP = 0;
 
-#else
+#elif defined(REAL_MCU_STC8H1K17T)
 // STC8H1K17T chip - accidentally installed in rev1
+// This one has same pinout on right side, but different on left
+//   Pin      1   2   3   4   5    6   7   8    9   10
+//   K17     P12 P13 P14 P15 P16  P17 P54 VCC  P55 GND
+//   K17T    P14 P15 P16 P17 P13 Vcap P54 VCC Vref GND
 #  define LED       P14
 #  define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_Output_PP)
 #  define CHIP_MAGIC  0xF847
-// TODO: Hardware I2C is on wrong pins, need to switch to software ones
+
+#define I2C_SDA   P16
+#define I2C_SCL   P17
+#define I2C_SW_PINS_INIT() \
+  GPIO_P1_SetMode(GPIO_Pin_6, GPIO_Mode_InOut_QBD); /* SDA */ \
+  GPIO_P1_SetMode(GPIO_Pin_7, GPIO_Mode_Output_PP); /* SCL */
+#define I2C_SW_PINS_DEINIT() \
+  GPIO_P1_SetMode(GPIO_Pin_6|GPIO_Pin_7, GPIO_Mode_Input_HIP); P14 = 0; P15 = 0;
+
+#define EEPROM_WP  P15
+#define EEPROM_WP_INIT() GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP)
+#define EEPROM_WP_DEINIT() GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Input_HIP); EEPROM_WP = 0;
+
+#define SOFTWARE_I2C
+
+#else
+#error Unknown chip type
 #endif // chip type
 
 #define AMP_OFF   P37
@@ -76,10 +100,8 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
   AUXA_PIN=1; AUXB_PIN=1; GPIO_P3_SetMode(GPIO_Pin_2|GPIO_Pin_6, GPIO_Mode_Input_HIP); \
   GPIO_SetPullUp(GPIO_Port_3, GPIO_Pin_2|GPIO_Pin_6, 1);
 
-#define EEPROM_WP  P13
-#define EEPROM_WP_INIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Output_PP)
-#define EEPROM_WP_DEINIT() GPIO_P1_SetMode(GPIO_Pin_3, GPIO_Mode_Input_HIP); EEPROM_WP = 0;
-
 // there is also PWM pin init (1.0) in PWM_Init
 
 #endif
+
+extern int x;
