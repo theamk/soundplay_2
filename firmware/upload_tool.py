@@ -423,7 +423,7 @@ def read_input(filename, *, size=None):
         return data
 
     # Not a raw mode, parse with "sox"
-    cmd = ['sox', filename] + '-b 8 -c1 -r8k -t raw - gain -n -1 highpass 10 lowpass 4000'.split()
+    cmd = ['sox', filename] + '-b 8 -c1 -r8k -e unsigned -t raw - gain -n -1 highpass 10 lowpass 4000'.split()
     if logger.isEnabledFor(logging.DEBUG):
         cmd.insert(1, '-V3')
     logger.info('Running: ' + shlex.join(cmd))
@@ -485,7 +485,7 @@ def play_data_locally(data):
     """
     # TODO: check header from hinfo
     _hinfo = decode_header(data)
-    cmd = 'play -t raw -r 8k -c1 -b8 -es -'.split()
+    cmd = 'play -t raw -r 8k -c1 -b8 -e unsigned -'.split()
     logging.info('Running: ' + shlex.join(cmd))
     result = subprocess.run(cmd, input=data[256:])
     if result.returncode != 0:
@@ -514,14 +514,14 @@ def main():
                           help='Read remote flash contents, store as .raw file with given name')
     actgroup.add_argument('--convert-to-raw', action='store_true',
                           help='Convert input files to raw, print to stdout')
-    actgroup.add_argument('--play-locally', action='store_true',
+    actgroup.add_argument('--preview', action='store_true',
                           help='Test quality: play file on local PC')
     actgroup.add_argument('--remote-crc', action='store_true',
                           help='Calculate CRC of remote area')
 
     parser.add_argument('-c', '--verify', action='store_true',
                         help='After upload/download, verify flash crc32')
-    parser.add_argument('-r', '--resume', action='store_true',
+    parser.add_argument('-r', '--resume', '--play', action='store_true',
                         help='Quit loader after operation done, start playing sounds')
     parser.add_argument('--size', type=int,
                         help='Override size (default whole flash for read, input size for write)')
@@ -538,7 +538,7 @@ def main():
         format="[%(relativeCreated)5d %(levelname).1s] %(name)s: %(message)s"
     )
 
-    want_read = (args.convert_to_raw or args.play_locally or args.upload)
+    want_read = (args.convert_to_raw or args.preview or args.upload)
     if args.info or args.download_raw or args.erase:
         if args.name is not None:
             parser.error('This option does not accept filename')
@@ -561,7 +561,7 @@ def main():
         sys.stdout.buffer.write(data)
         return
 
-    if args.play_locally:
+    if args.preview:
         play_data_locally(data)
         return
 
@@ -576,16 +576,19 @@ def main():
         conn.download_raw(
             size=args.size, offset=args.offset, name=args.download_raw, verify=args.verify)
 
+    if args.erase:
+        conn.erase(size=args.size, offset=args.offset, verify=args.verify)
+        conn.download_header()  # Show new header after operation
+
     if args.upload:
         conn.upload(data=data, offset=args.offset, verify=args.verify)
+        conn.download_header()  # Show new header after operation
 
     if args.remote_crc:
         if args.size is None:
             parser.error('--remote-crc needs --size arg')
         conn.remote_crc_calc(size=args.size, offset=args.offset)
 
-    if args.erase:
-        conn.erase(size=args.size, offset=args.offset, verify=args.verify)
 
     conn.ensure_stream_empty()
     if args.resume:

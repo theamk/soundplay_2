@@ -105,7 +105,8 @@ __data uint16_t buff_pos = 0;
 __data volatile uint8_t buff1_empty = 0;
 __data volatile uint8_t buff2_empty = 0;
 __data volatile uint8_t buff_enabled = 0;
-__data volatile uint16_t buff_total_samples = 0;
+__data volatile uint8_t  buff_total_samples_b1 = 0; // low byte
+__data volatile uint16_t buff_total_samples_b23 = 0; // next 2 bytes
 
 __data uint8_t track_mode = 0; // 0=unsigned u8, 1=vox-adpcm (4 bits/sample)
 __data uint32_t track_end;
@@ -165,11 +166,13 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
       buff_pos = 0;
     }
 
-    if (!buff_total_samples--) {
-      // done!
-      buff_enabled = 0;
-      AMP_OFF = 1;  // disable amp
-      //delay_samples = 8000;
+    if (!buff_total_samples_b1--) {
+      if (!buff_total_samples_b23--) {
+        // done!
+        buff_enabled = 0;
+        AMP_OFF = 1;  // disable amp
+        //delay_samples = 8000;
+      }
     }
   }
 }
@@ -201,7 +204,7 @@ void select_track() {
     SYS_Delay(1000);
     return;
   }
-  
+
   // Header format:
   //  4 bytes "magic"
   // Repeat (for now, only 1 copy is supported):
@@ -240,7 +243,8 @@ void select_track() {
   buff_pos = 0;
   buff1_empty = 1;
   buff2_empty = 1;
-  buff_total_samples = track_size; // TODO add high byte
+  buff_total_samples_b1 = (track_size & 0xff);
+  buff_total_samples_b23 = (track_size >> 8) & 0xffff;
 
   vox_adpcm_init();
 
@@ -285,7 +289,8 @@ void main(void)
 
     if (stat_timer == 0) {
       stat_timer = STAT_INTERVAL;
-      DEBUG_PRINTF("be=%d, bp=%u, bts=%u, trp=%lld\n", buff_enabled, buff_pos, buff_total_samples, track_read_pos);
+      DEBUG_PRINTF("be=%d, bp=%u, bts=%u+%u, trp=%lld\n",
+                   buff_enabled, buff_pos, buff_total_samples_b23, buff_total_samples_b1, track_read_pos);
     }
 
     if (!buff_enabled) {
