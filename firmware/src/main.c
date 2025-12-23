@@ -68,7 +68,11 @@ void PWM_Init() {
     // You will hear obvious noise if PWM frequency is less than 12kHz
     PWMA_SetPrescaler(0);
     // PWM width = Period + 1 (side alignment), or AutoReloadPeriod * 2 (center alignment)
-    PWMA_SetPeriod(0xFF);
+#ifdef RATE_2X
+    PWMA_SetPeriod(0x7F);   // 7 bit, 128KHz
+#else
+    PWMA_SetPeriod(0xFF);   // 8 bit, 64KHz
+#endif
     // Counter direction, down:from [PWMA_ARRH,PWMA_ARRL] to 0
     PWMA_SetCounterDirection(PWM_CounterDirection_Down);
     // Enable preload on reload-period
@@ -154,9 +158,12 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
     dc8 = buffer[buff_pos];
   }
   uint8_t sw2_save = P_SW2; // preserve SXFX_* state
+#ifdef RATE_2X
+  PWMA_PWM1_SetCaptureCompareValue((uint16_t)(dc8 >> 1));
+#else
   PWMA_PWM1_SetCaptureCompareValue((uint16_t)dc8);
+#endif
   P_SW2 = sw2_save;
-
 
   if ((track_mode == 0) || vox_adpcm_should_advance()) {
     buff_pos++;

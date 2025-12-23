@@ -33,20 +33,48 @@ Order notes 2025-10-15:
 - Estimated price for 30x: 15/30 + (3.10 + 6.43)/5 = $2.40 ea (+ speaker)
 
 Testing notes:
-- Volume control is backwards (clockwise to make quieter)
-- Volume control pot has no stop -> hard to use (known problem for this model)
-- Volume control is linear -> almost impossible to do super-quiet
-- Have not tested power-off current consumption yet
-- Have not scoped audio signal to check if filtering is good yet
-- Tried 2 speakers:
-   20mm dia/15mm pin spacing - ok, very distored on high volumes
-   35mm dia/20mm pin spacing - much better at any volume, worth extra $
-- I've accidentally ordered STC8H1K17T instead of STC8H1K17
-   Turns out they have different pinout of left side (I2C port)!
-   Lucky for me, they ran out of -T model, and 2/5 board had part I want
+- Power consumtion is good
+  - Can get up to 2.8.uA in sleep mode, years on AAA batteries
 
-Things to fix
-- Volume control should be 3/4 position switch - or maybe make it "soft"?
-  (need to scope)
-- Fix MCU part number
-- Maybe make A/B inputs more robust? For example add diode so one can power through them.
+- Part selection has some bugs, but fixable
+  - Tried 2 speakers:
+     20mm dia/15mm pin spacing - ok, very distored on high volumes
+     35mm dia/20mm pin spacing - much better at any volume, worth extra $
+     Got 100x pack of 35mm speakers, they have thicker pins which barely fit
+     TODO increase speaker pin hole diameter
+     TODO add "+" marker (does not matter too much, but let's be consistent)
+  - I've accidentally ordered STC8H1K17T instead of STC8H1K17
+     Turns out they have different pinout of left side (I2C port)!
+     Lucky for me, they ran out of -T model, and 2/5 board had part I want
+     Also, nothing that software can't fix
+     TODO Fix MCU part number
+
+- Volume control is very bad
+  - Volume control pot is backwards (clockwise to make quieter)
+  - Volume control pot stop is too soft -> hard to use (known problem for this model)
+  - Volume control pot is linear -> almost impossible to do super-quiet (could be because gain is too high)
+  - TODO: should be 3/4 position switch
+     - Alternative: no volume control at all, fix gain at max no-clip volume, decrease in software
+     - Idea: make it 3-position switch, make loop/once a 3-pos switch as well to have fewer diff parts
+
+- Audio processing is oscillating
+    Default setup:
+     - Gain too high: clipping stars at 20%-25% of the volume potentiometer position
+  -  - There is oscillation at audio amp output
+       - depends on output level, at 0/max, could be as high as 200-500mV P-P
+  - Test 1: replace 47K feedback with 20K + 5(nF?pF?) in parallel
+       (Goal was 20K + 2nF in parallel (3978Hz cutoff) but did not have that capacitor on-hand)
+       Enabled "RATE_2K" mode which only has 7 bit of data but runs PWM @128 KHz
+       Measuring on battery power (3.9V according to my scope, ~30mV/LSB)
+         After PWM filter, 0..3.5V output, with noise: 128KHz sawtooth @ 110mV amplitude
+            (that's 4LSBs, or 5 effective bits)
+         Volume control is more useful: clipping starts at 45% or so
+            (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
+         Still output oscillation: ~19KHz, ~0.6V (very similar to unmodified circuit)
+
+  - Idea: maybe 1.2K pre-filter to 2.2K (this increases cutoff to 2192Hz, so we'll have -6dB @ 4KHz)
+  - TODO adjust feedback circuit
+
+- Maybe make A/B inputs more robust?
+  - For example add diode (and series resistance) so one can power through them.
+    - This will allow compatibility with sequencers if we invert levels in software (and get pull-downs)

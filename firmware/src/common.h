@@ -40,6 +40,9 @@ extern __xdata uint8_t buffer[BUFFER_SIZE];
 #define DEBUG_PRINTF(...)
 #endif
 
+// if set, double the PWM frequency at the expense of 1 bit of precision
+#define RATE_2X
+
 // **** pinout ****
 #if defined(REAL_MCU_STC8H1K17)
 // STC8H1K17 chip - what's on PCB

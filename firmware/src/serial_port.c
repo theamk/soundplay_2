@@ -155,8 +155,12 @@ static void send_response(uint8_t err, uint16_t val) {
 #define STR(x) STR_HELPER(x)
 
 void MaybeCheckUpload() {
-  UART1_TxString("\n\n[[theamk-soundplay2-ready eeprom_size_kb=" STR(EEPROM_SIZE_KB)
-                 " eeprom_page=" STR(EEPROM_PAGE) " version=" MAJOR_VERSION " git=" GIT_VERSION
+  UART1_TxString("\n\n[[theamk-soundplay2-ready"
+                 " eeprom_size_kb=" STR(EEPROM_SIZE_KB) " eeprom_page=" STR(EEPROM_PAGE)
+#ifdef RATE_2X
+                 " pwm=128"
+#endif
+                 " version=" MAJOR_VERSION " git=" GIT_VERSION
                  " git_ts=" GIT_COMMIT_TIME "]]\n");
   if (!check_for_unlock_with_timeout()) {
     return;
