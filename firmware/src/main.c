@@ -114,6 +114,7 @@ __data uint32_t track_read_pos = 0; // flash reading position
 
 volatile __data uint8_t timer1 = 1;
 volatile __data uint8_t stat_timer = 0; // decreased @ 40Hz
+volatile __data uint8_t overruns = 0;
 
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 {
@@ -161,8 +162,10 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
     buff_pos++;
     if (buff_pos == (BUFFER_SIZE >> 1)) {
       buff1_empty = 1;
+      if (buff2_empty) { overruns += 1; }
     } else if (buff_pos == BUFFER_SIZE) {
       buff2_empty = 1;
+      if (buff1_empty) { overruns += 1; }
       buff_pos = 0;
     }
 
@@ -289,8 +292,12 @@ void main(void)
 
     if (stat_timer == 0) {
       stat_timer = STAT_INTERVAL;
-      DEBUG_PRINTF("be=%d, bp=%u, bts=%u+%u, trp=%lld\n",
-                   buff_enabled, buff_pos, buff_total_samples_b23, buff_total_samples_b1, track_read_pos);
+      DEBUG_PRINTF("be=%d, bp=%u, bts=%u+%u, trp=%lld, ovr=%d\n",
+                   buff_enabled, buff_pos, buff_total_samples_b23, buff_total_samples_b1, track_read_pos, overruns);
+      if (overruns) {
+        UART1_TxString("ERROR buffer overrun, EEPROM too slow\n");
+        overruns = 0;
+      }
     }
 
     if (!buff_enabled) {
