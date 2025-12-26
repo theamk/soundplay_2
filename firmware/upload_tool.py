@@ -21,6 +21,7 @@ import argparse
 import binascii
 import glob
 import logging
+import math
 import os
 import re
 import shlex
@@ -174,7 +175,7 @@ class BoardConnection:
                 continue  # timeout
 
             if mm := BOOT_TOKEN_RE.match(line):
-                logger.info(f'Got boot token: {line!a}')
+                logger.debug(f'Got boot token: {line!a}')
                 break
             if not line.strip():
                 logger.debug(f'Got empty line: {line!a}')
@@ -197,7 +198,16 @@ class BoardConnection:
         # Convert known fields to int
         props.update(eeprom_size_kb=int(props['eeprom_size_kb'], 0),
                      eeprom_page=int(props['eeprom_page'], 0))
-        self.logger.info(f'Device props: {props!a}')
+        self.logger.debug(f'Raw device props: {props!a}')
+
+        # Make a nicer debug output
+        pv = dict(props)
+        self.logger.info("Device props: " + ", ".join([
+            f"v{pv.pop('version')}",
+            f"git {pv.pop('git')} ({pv.pop('git_ts')})",
+            f"EEPROM {pv.pop('eeprom_size_kb')} KB (page {pv.pop('eeprom_page')})"
+        ] + [f"{k}={v}" for k, v in pv.items()]))
+
         self.props = props
 
     def ensure_stream_empty(self):
@@ -291,8 +301,12 @@ class BoardConnection:
         """
         self.logger.info('Checking existing EEPROM content')
         data = self._download_data_block(size=HEADER_MAX_LEN, offset=0)
-        for k, v in decode_header(data).items():
+        header = dict(decode_header(data))
+        files = header.pop('files')
+        for k, v in header.items():
             self.logger.info(f"  {k} = {v}")
+        for i, v in enumerate(files):
+            self.logger.info(f"  file[{i}] = {v}")
 
 
     def remote_crc_calc(self, size, offset, *, expect_empty=False):
@@ -386,6 +400,40 @@ HEADER_MAX_LEN = 256
 HEADER_MAGIC = 0xBC325053 # little-endian "SP2\xBC" [0x53, 0x50, 0x32, 0xBC]
 HEADER_STRUCT = struct.Struct('<IHHLL16s')
 
+def _read_one_file(filename):
+    """Read a single input file, return "data" value (as bytes to be uploaded)"""
+    logger = logging.getLogger('read_input')
+
+    out_format = '-b8 -c1 -r8000 -eunsigned -traw -'.split()
+
+    if filename.startswith('sin:') or filename.startswith('sine:'):
+        # sine wave generation, format is FREQ[,duration][
+        parts = filename.split(':', 1)[1].split(',')
+        freq = float(parts[0])
+        duration = float(parts[1]) if len(parts) >= 2 else 1.0
+        # "-n" after "synth" means use full range (0..255), '-D' means do not dither (clean sine)
+        #cmd = ['sox', '-D', '-n'] + out_format + ['synth', '-n', str(duration), 'sin', str(freq), 'gain', '0.001']
+
+        # We want the full range (0..255), but it's suprisingly hard to get sox to produce it, it wants
+        # to leave "headroom" and stuff. So synthesize it ourselves.
+        sample_rate = 8000
+        step = freq * 2 * math.pi / sample_rate
+        data = bytes([int(127.5 + 128 * math.sin(step * i)) for i in range(int(duration * sample_rate))])
+    else:
+        # Generic decode
+        # -D decreases dynamic range, but also gets rid of the background noise
+        cmd = ['sox', '-D', filename] + out_format + 'gain -n -1 highpass 10 lowpass 4000'.split()
+        if logger.isEnabledFor(logging.DEBUG):
+            cmd.insert(1, '-V3')
+            logger.info('Running: ' + shlex.join(cmd))
+        result = subprocess.run(cmd, stdout=subprocess.PIPE)
+        if result.returncode:
+            raise SystemExit(f'FATAL: could not convert input file ({result.returncode})')
+        data = result.stdout
+
+    logger.info(f'Converted {filename}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+    return data
+
 def read_input(filename, *, size=None):
     """
     Read input filename and generate raw stream (flash contents), including partition
@@ -394,9 +442,6 @@ def read_input(filename, *, size=None):
     @returns bytes, a flash memory contents
     """
     logger = logging.getLogger('read_input')
-
-    if filename.endswith('.raw'):
-        filename = 'raw:' + filename
 
     if filename.startswith('raw:'):
         # Raw mode
@@ -422,16 +467,8 @@ def read_input(filename, *, size=None):
 
         return data
 
-    # Not a raw mode, parse with "sox"
-    cmd = ['sox', filename] + '-b 8 -c1 -r8k -e unsigned -t raw - gain -n -1 highpass 10 lowpass 4000'.split()
-    if logger.isEnabledFor(logging.DEBUG):
-        cmd.insert(1, '-V3')
-    logger.info('Running: ' + shlex.join(cmd))
-    result = subprocess.run(cmd, stdout=subprocess.PIPE)
-    if result.returncode:
-        raise SystemExit(f'FATAL: could not convert input file ({result.returncode})')
-    data = result.stdout
-    logger.info(f'Converted {filename}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+    # Not a raw mode, build contents
+    data = _read_one_file(filename)
 
     header = HEADER_STRUCT.pack(
         HEADER_MAGIC,
