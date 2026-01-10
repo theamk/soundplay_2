@@ -71,9 +71,20 @@ Testing notes:
          Volume control is more useful: clipping starts at 45% or so
             (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
          Still output oscillation: ~19KHz, ~0.6V (very similar to unmodified circuit)
-
+       UPDATE: seems like a scope artifact? Shape changes with time/div settings, and if I put digital 
+       PWM on ch 2, it appears with same frequency (~19KHz or more). There is something there, but i cannot
+       tell what until I get the better scope.       
+  - Test 2: replace 47K feedback with 12K
+       This brings op-amp gain to <1, and should prevent any oscillation, esp given datasheet claims "unity-gain stable"
+       Measuring on battery power (3.9V according to my scope)
+         Clipping starts at 55%-60% of volume control
+         Output oscillation still exists, but different: ~66KHz @ 1V
+         ... it's a raw PWM signal... not output oscillation
+       Re-uploaded RATE_2X mode...
+       Also using RATE_2K mode (based on previous tests, I think I will keep it always)
+       Looks like scope glitch, see "Test 1"
   - Idea: maybe 1.2K pre-filter to 2.2K (this increases cutoff to 2192Hz, so we'll have -6dB @ 4KHz)
-  - TODO adjust feedback circuit
+  - TODO adjust feedback circuit just in case: add feedback cap 
 
 - Maybe make A/B inputs more robust?
   - For example add diode (and series resistance) so one can power through them.
