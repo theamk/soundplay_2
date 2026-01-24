@@ -95,10 +95,15 @@ void Timer0_Init() {
     TIM_Timer0_SetRunState(HAL_State_ON);
 }
 
-// No-op interrupts - we only enable them so we can exit sleep
-INTERRUPT(Int0_Routine, EXTI_VectInt0) { }
-INTERRUPT(Int1_Routine, EXTI_VectInt1) { }
-INTERRUPT(Int2_Routine, EXTI_VectInt2) { }
+// Button.input interrupts
+volatile uint8_t aux_a_changed = 0;
+INTERRUPT(Int0_Routine, EXTI_VectInt0) { aux_a_changed = 1; }
+
+volatile uint8_t setup_pressed = 0;
+INTERRUPT(Int1_Routine, EXTI_VectInt1) { setup_pressed = 1; }
+
+volatile uint8_t aux_b_changed = 0;
+INTERRUPT(Int2_Routine, EXTI_VectInt2) { aux_b_changed = 1; }
 
 __data uint8_t dc8 = 0;
 
@@ -314,10 +319,24 @@ void main(void)
         EEPROM_Shutdown();
         PWMA_PWM1_SetCaptureCompareValue(0);
         SYS_Delay(10); // pass few PWM cycles
+
+        // Clear any pending change flags
+        aux_a_changed = 0;
+        setup_pressed = 0;
+        aux_b_changed = 0;
+
         while (1) {
-          DEBUG_PRINTF("Sleep LOOPSW=%d SETUP=%x AUXA=%d AUXB=%d\n", LOOP_SWITCH, SETUP_BTN, AUXA_PIN, AUXB_PIN);
+          DEBUG_PRINTF("Sleep LOOPSW=%d SETUP=%d(%d) AUXA=%d(%d) AUXB=%d(%d)\n",
+                       LOOP_SWITCH, SETUP_BTN, setup_pressed, AUXA_PIN, aux_a_changed, AUXB_PIN, aux_b_changed);
+#ifdef INPUT_LEVEL_TRIGGERED
+          // level-triggered
           if (!SETUP_BTN) { break; } // SETUP pressed
           if (!AUXA_PIN || !AUXB_PIN) { break; } // AUX_A/AUX_B went down
+#else
+          // edge-triggered
+          if (aux_a_changed || aux_b_changed || setup_pressed) { break; }
+#endif
+
           PCON = 0x02; // got to sleep mode
         }
         EEPROM_Init();
