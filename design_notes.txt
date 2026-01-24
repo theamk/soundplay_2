@@ -24,9 +24,12 @@ design: sample storage
     P24C512B-SSH-MIR 512Kbit I2C SOP-8    ($0.17)
     BR24G1MFJ-5AE2 1Mbit I2C SOIC-8       ($0.28)
     ZD24C1MA-SSGMB 1Mbit I2C SOP-8-150mil ($0.34)
+    M24M02-DRMN6TP 2Mbit I2C SOIC-8       ($1.12)
+      (this is expensive, it's cheaper to use multiple 1Mbit chips, up to 4)
     this is from "I2C EEPROM" category;
-       "SPI EEPROM" is more expensive ($0.58/mbit)
-       "NOR FLASH" has Vmax of 3.6V typ)
+       "SPI EEPROM" is more expensive at small size ($0.58/mbit)
+        but M95P08-IXMNT/E is 8Mbit for $0.92 but $.
+       "NOR FLASH" has Vmax of 3.6V typ
 - Overall: $0.51   (inluding $3/30=$0.10 loader fee)
 - PRO: unlimited maximum length, higher quality possible (if ready to pay more)
 - PRO: plenty of replacement parts
@@ -70,7 +73,7 @@ design: audio stage
 - Audio amp: Shenzhen Fuman Elec TC2018, ESOP-8, $0.04
     - switchable: class AB/class D
     - "shutdown" decreases current to 1uA (max)
-    - gain set by input resistor (which muste be in ~200K for 2x gain, 100K for 1x gain)
+    - gain set by input resistor (which must be in ~200K for 2x gain, 100K for 1x gain)
 - Auido amp: LM386 - skip, single-ended output, too quiet when fed with 4V
 - Have audio board from keyestudio:
     - resistor: 306E volume control (10K, through-hole, nice handle)

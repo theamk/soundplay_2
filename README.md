@@ -53,7 +53,9 @@ Testing notes:
   - Volume control pot is backwards (clockwise to make quieter)
   - Volume control pot stop is too soft -> hard to use (known problem for this model)
   - Volume control pot is linear -> almost impossible to do super-quiet (could be because gain is too high)
-  - TODO: should be 3/4 position switch
+  - TODO: fix somehow
+     - At the very least, decrease opeamp feedback to 12K to get reasoanable range
+     - Alternative: a 3/4 position switch
      - Alternative: no volume control at all, fix gain at max no-clip volume, decrease in software
      - Idea: make it 3-position switch, make loop/once a 3-pos switch as well to have fewer diff parts
 
@@ -71,9 +73,9 @@ Testing notes:
          Volume control is more useful: clipping starts at 45% or so
             (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
          Still output oscillation: ~19KHz, ~0.6V (very similar to unmodified circuit)
-       UPDATE: seems like a scope artifact? Shape changes with time/div settings, and if I put digital 
+       UPDATE: seems like a scope artifact? Shape changes with time/div settings, and if I put digital
        PWM on ch 2, it appears with same frequency (~19KHz or more). There is something there, but i cannot
-       tell what until I get the better scope.       
+       tell what until I get the better scope.
   - Test 2: replace 47K feedback with 12K
        This brings op-amp gain to <1, and should prevent any oscillation, esp given datasheet claims "unity-gain stable"
        Measuring on battery power (3.9V according to my scope)
@@ -84,7 +86,7 @@ Testing notes:
        Also using RATE_2K mode (based on previous tests, I think I will keep it always)
        Looks like scope glitch, see "Test 1"
   - Idea: maybe 1.2K pre-filter to 2.2K (this increases cutoff to 2192Hz, so we'll have -6dB @ 4KHz)
-  - TODO adjust feedback circuit just in case: add feedback cap 
+  - TODO adjust feedback circuit just in case: add feedback cap
 
 - Maybe make A/B inputs more robust?
   - For example add diode (and series resistance) so one can power through them.

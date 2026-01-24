@@ -305,7 +305,7 @@ class BoardConnection:
         files = header.pop('files')
         for k, v in header.items():
             self.logger.info(f"  {k} = {v}")
-        for i, v in enumerate(files):
+        for i, v in files.items():
             self.logger.info(f"  file[{i}] = {v}")
 
 
@@ -398,7 +398,8 @@ class BoardConnection:
 
 HEADER_MAX_LEN = 256
 HEADER_MAGIC = 0xBC325053 # little-endian "SP2\xBC" [0x53, 0x50, 0x32, 0xBC]
-HEADER_STRUCT = struct.Struct('<IHHLL16s')
+HEADER_FILE_STRUCT = struct.Struct('<HHLL')
+HEADER_STRUCT = struct.Struct('<I' + str(HEADER_FILE_STRUCT.size*4) + 's')
 
 def _read_one_file(filename):
     """Read a single input file, return "data" value (as bytes to be uploaded)"""
@@ -434,18 +435,21 @@ def _read_one_file(filename):
     logger.info(f'Converted {filename}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
     return data
 
-def read_input(filename, *, size=None):
+def read_input(filenames, *, size=None):
     """
-    Read input filename and generate raw stream (flash contents), including partition
+    Read input filename(s) and generate raw stream (flash contents), including partition
     table.
 
     @returns bytes, a flash memory contents
     """
     logger = logging.getLogger('read_input')
 
-    if filename.startswith('raw:'):
+    if len(filenames) > 4:
+        raise ValueError(f'Too many inputs, max 4, got {len(filename)}')
+
+    if len(filenames) == 1 and filenames[0].startswith('raw:'):
         # Raw mode
-        filename = filename[4:]
+        filename = filenames[0][4:]
         if filename == '-':
             data = sys.stdin.buffer.read()
         else:
@@ -468,52 +472,83 @@ def read_input(filename, *, size=None):
         return data
 
     # Not a raw mode, build contents
-    data = _read_one_file(filename)
+    file_headers = [b'\xff' * HEADER_FILE_STRUCT.size] * 4
+    name_block = b''
+    data_block = b''
 
-    header = HEADER_STRUCT.pack(
-        HEADER_MAGIC,
-        0,  # flags: uncompressed data
-        HEADER_STRUCT.size, # start of filename offset
-        HEADER_MAX_LEN,     # start of 1st sound clip
-        len(data),          # length of 1st sound clip
-        b'\xff' * 16)       # padding / end of clip list indicator
+    sound_pos = HEADER_MAX_LEN
+    for idx, filename in enumerate(filenames):
+        data = _read_one_file(filename)
+        # File header
+        file_headers[idx] = HEADER_FILE_STRUCT.pack(
+            0,  # flags: uncompressed data
+            len(name_block) + HEADER_STRUCT.size, # start of filename offset
+            HEADER_MAX_LEN + len(data_block), len(data))   # start and length
 
-    # Next is zero-terminated filename, so next invocation can display it
-    filename_short = os.path.basename(filename).encode('utf-8')[:64]
-    header += (filename_short + b'\x00')
+        # Record filename
+        filename_short = os.path.basename(filename).encode('utf-8')[:64]
+        name_block += (filename_short + b'\x00')
 
-    # Prepend header, left-padded to 256 bytes to reserve space for future expansion
-    result = header.ljust(HEADER_MAX_LEN, b'\xff') + data
+        data_block += data
+        # Pad data to 256 byte block, and add another 256 bytes just in case
+        data_block += b'\xff' * (256*2 - (len(data_block) % 256))
 
-    # Pad data to 256 byte block, and add another 256 bytes just in case
-    result += b'\xff' * (256*2 - (len(result) % 256))
 
+    # Pack fixed headers first
+    header = HEADER_STRUCT.pack(HEADER_MAGIC,  b''.join(file_headers))
+    # Next is zero-terminated filenames - ignored by firmware, for uploader too only
+    header += name_block
+
+    if len(header) > HEADER_MAX_LEN:
+        raise Exception(f'Oops, header too long ({len(header)} > {HEADER_MAX_LEN}). '
+                        'This could be fixed with dynamic header size, but it is not implemented yet')
+
+    # Prepend header, left-padded to 256 bytes
+    result = header.ljust(HEADER_MAX_LEN, b'\xff') + data_block
     return result
 
 
 def decode_header(data):
-    """Given raw data (either full or initial bytes, extract and decode headers"""
+    """Given raw data (either full or initial bytes), extract and decode headers"""
 
     if data[:HEADER_MAX_LEN].rstrip(b'\xff') == b'':
         return dict(
             summary='Device empty',
             ok=False
         )
-    magic, file1_flag, file1_no, file1_start, file1_size, _padding = HEADER_STRUCT.unpack_from(data)
+    magic, files_data = HEADER_STRUCT.unpack_from(data)
     if magic != HEADER_MAGIC:
         return dict(
             summary=f'Invalid data, magic does not match (0x{magic:08X})',
             raw_data=binascii.b2a_hex(data[:32], sep=':').decode(),
             ok=False
         )
-    file1_len_sec = file1_size / 8000
-    file1_name = data[file1_no:].split(b'\x00')[0].strip(b'\xff').decode('utf-8', errors='backslashreplace')
+    files = dict()
+    max_size = HEADER_STRUCT.size
+    for fnum in range(len(files_data)//HEADER_FILE_STRUCT.size):
+        f_flag, f_name_offset, f_start, f_size = HEADER_FILE_STRUCT.unpack_from(
+            files_data, fnum*HEADER_FILE_STRUCT.size)
+        if f_flag == 0xFFFF and f_start == 0xFFFFFFFF: # Empty slot
+            continue
+        f_len_sec = f_size / 8000
+        f_name = data[f_name_offset:].split(b'\x00')[0].strip(b'\xff').decode('utf-8', errors='backslashreplace')
 
-    summary = f"{file1_name!a} ({file1_len_sec:.1f} sec)"
+        max_size = max(max_size, f_start + f_size)
+        file_summary = f"{f_name!a} ({f_len_sec:.1f} sec)"
+        if fnum != 0:
+            file_summary = f'[S{fnum}] {file_summary}'
+        files[fnum] = dict(summary=file_summary, name=f_name, size=f_size, start=f_start, seconds=f_len_sec,
+                           flag=f_flag)
+
+    summary = f'{max_size/1024.0:.1f}KB, ' +' + '.join(f['summary'] for f in files.values())
+    if len(files) == 0:
+        summary += 'No files uploaded'
+
     return dict(
         summary=summary,
+        total_size=max_size,
         ok=True,
-        files=[dict(name=file1_name, size=file1_size, start=file1_start, seconds=file1_len_sec, flag=file1_flag)]
+        files=files
     )
 
 
@@ -532,7 +567,7 @@ def play_data_locally(data):
 def main():
     parser = argparse.ArgumentParser()
 
-    parser.add_argument('name', nargs='?',
+    parser.add_argument('name', nargs='*',
                         help='Input filename')
 
     parser.add_argument('-P', '--serial-port',

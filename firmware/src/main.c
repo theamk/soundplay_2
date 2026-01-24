@@ -117,6 +117,7 @@ __data volatile uint8_t buff_enabled = 0;
 __data volatile uint8_t  buff_total_samples_b1 = 0; // low byte
 __data volatile uint16_t buff_total_samples_b23 = 0; // next 2 bytes
 
+__data uint8_t track_num = 0;
 __data uint8_t track_mode = 0; // 0=unsigned u8, 1=vox-adpcm (4 bits/sample)
 __data uint32_t track_end;
 __data uint32_t track_read_pos = 0; // flash reading position
@@ -212,6 +213,14 @@ void GPIO_Init() {
 }
 
 
+// Header format:
+//  4 bytes "magic"
+// Repeat (up to 4 tracks are supported):
+//     2 bytes "track flags" - set to 0xFFFF for invalid track
+//     2 bytes "filename offset" (not used by chip, only for uploader_tool)
+//     4 bytes "track start"
+//     4 bytes "track len"
+
 void select_track() {
   uint8_t err = EEPROM_read(0, &buffer[0], 128);
   if (err) {
@@ -220,13 +229,6 @@ void select_track() {
     return;
   }
 
-  // Header format:
-  //  4 bytes "magic"
-  // Repeat (for now, only 1 copy is supported):
-  //     2 bytes "track flags" - set to 0xFFFF for invalid track
-  //     2 bytes "filename offset" (not used by chip, only for uploader_tool)
-  //     4 bytes "track start"
-  //     4 bytes "track len"
   uint8_t* pos = buffer;
 
   uint32_t magic = pos[0] | ((uint32_t)pos[1] << 8) | ((uint32_t)pos[2] << 16) | ((uint32_t)pos[3] << 24);
@@ -237,20 +239,28 @@ void select_track() {
     return;
   }
 
+  pos = &buffer[4 + track_num * 12];
   uint16_t flags = pos[0] | ((uint16_t)pos[1] << 8);
-  pos += 2;
+  if (flags == 0xffff && track_num != 0) {
+    DEBUG_PRINTF("Track %d not found, trying track 0\n", track_num);
+    track_num = 0;
+    pos = &buffer[4];
+    flags = pos[0] | ((uint16_t)pos[1] << 8);
+  }
+
+  if (flags == 0xFFFF) {
+    DEBUG_PRINTF("Track 0 invalid, cannot playback anything\n");
+    // TODO add some distinctive blink pattern
+    return;
+  }
+
+  pos += 2; // skip flags
   pos += 2; // skip unused field
 
   track_read_pos = pos[0] | ((uint32_t)pos[1] << 8) | ((uint32_t)pos[2] << 16) | ((uint32_t)pos[3] << 24);
   pos += 4;
 
   uint32_t track_size = pos[0] | ((uint32_t)pos[1] << 8) | ((uint32_t)pos[2] << 16) | ((uint32_t)pos[3] << 24);
-
-  if (flags == 0xFFFF) {
-    DEBUG_PRINTF("Track0 invalid, cannot playback anything\n");
-    // TODO add some distinctive blink pattern
-    return;
-  }
 
   track_end = track_size + track_read_pos;
   track_mode = 0; // no VOX
@@ -263,7 +273,7 @@ void select_track() {
 
   vox_adpcm_init();
 
-  DEBUG_PRINTF("Selected track from %lld to %lld\n", track_read_pos, track_end);
+  DEBUG_PRINTF("Selected track %d from %lld to %lld\n", track_num, track_read_pos, track_end);
 
   AMP_OFF = 0;  // enable amp
   buff_enabled = 1;
@@ -331,10 +341,18 @@ void main(void)
 #ifdef INPUT_LEVEL_TRIGGERED
           // level-triggered
           if (!SETUP_BTN) { break; } // SETUP pressed
-          if (!AUXA_PIN || !AUXB_PIN) { break; } // AUX_A/AUX_B went down
+          if (!AUXA_PIN || !AUXB_PIN) {
+            // AUX_A/AUX_B went down
+            track_num = ((!AUXA_PIN) ? 1 : 0) | ((!AUXB_PIN) ? 2 : 0);
+            break;
+          }
 #else
           // edge-triggered
-          if (aux_a_changed || aux_b_changed || setup_pressed) { break; }
+          if (aux_a_changed || aux_b_changed || setup_pressed) {
+            SYS_Delay(5); // If both changed, give signal time to propagate
+            track_num = (aux_a_changed ? 1 : 0) | (aux_b_changed ? 2 : 0);
+            break;
+          }
 #endif
 
           PCON = 0x02; // got to sleep mode
