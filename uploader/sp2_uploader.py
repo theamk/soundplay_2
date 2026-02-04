@@ -427,9 +427,12 @@ def _read_one_file(filename):
         if logger.isEnabledFor(logging.DEBUG):
             cmd.insert(1, '-V3')
             logger.info('Running: ' + shlex.join(cmd))
-        result = subprocess.run(cmd, stdout=subprocess.PIPE)
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
         if result.returncode:
-            raise SystemExit(f'FATAL: could not convert input file ({result.returncode})')
+            raise Exception(
+                f'Ccould not convert input file ({result.returncode}): {result.stderr.strip()}')
+        if result.stderr.strip():
+            logger.info(f'Converter output: {result.stderr.strip()}')
         data = result.stdout
 
     logger.info(f'Converted {filename}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
