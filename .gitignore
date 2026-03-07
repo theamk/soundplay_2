@@ -1,0 +1,6 @@
+*~
+.pio
+*/*-backups/*.zip
+*/~*.lck
+*/*.kicad_sch_old
+__pycache__
