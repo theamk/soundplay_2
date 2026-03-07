@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run
+#!/usr/bin/env -S uv run --script
 # Copyright (C) 2025 theamk
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -12,6 +12,12 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#    "pyserial>=3.5",
+# ]
+# ///
 """
 A tool to talk to soundplay_2 board, and upload sounds to it
 
