@@ -26,9 +26,10 @@ This deals with raw data transfer, and does not know anything about actual meani
 EEPRPOM bytes - see sp2_uploader.py for this.
 """
 
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Dict
 import argparse
 import binascii
+import dataclasses
 import glob
 import json
 import logging
@@ -71,7 +72,7 @@ CMD_READ_MEM = 0x20
 CMD_CALC_CRC = 0x30
 CMD_CALC_CRC_INC = 0x32
 
-def crc16_mcrf(byte_list, start=0xFFFF):
+def crc16_mcrf(byte_list: bytes, start: int=0xFFFF) -> int:
     """Calculate CRC-16/MCRF4XX on https://crccalc.com/)
     Poly 0x1021, Init 0xFFFF, RefIn true, RefOut true, XorOut 0
     """
@@ -89,12 +90,21 @@ class BoardError(Exception):
     Will have nice, descriptive message so can be shown without stack trace.
     """
 
+@dataclasses.dataclass(frozen=True)
+class BoardProps:
+    """Information about attached board"""
+    eeprom_size_kb: int
+    eeprom_page: int
+    proto_version: str
+    sw_version: str
+    others: Dict[str, str]
+
 
 class BoardConnection:
     """A serial connection to soundplay_2 board"""
     logger = logging.getLogger('board')
 
-    def __init__(self, port):
+    def __init__(self, port: Optional[str]):
         """Create object, find a port and open it. If port is missing, auto-detect.
         Raises on error. Does not enter loader.
         """
@@ -108,9 +118,10 @@ class BoardConnection:
             self.logger.info(f'Selected port {port!a} (out of {len(candidates)} candidates)')
 
         self._st = serial.serial_for_url(port, baudrate=BAUDRATE)
-        self.props = None
+        self.props: Optional[BoardProps] = None
 
-    def _send_command_nofail(self, command, size=0, offset=0, extra_data=None):
+    def _send_command_nofail(self, command: int, size: int = 0, offset: int = 0, extra_data: Optional[bytes]=None) \
+            -> Tuple[Optional[str], int]:
         """Send (command, size, offs) command to device.
         Returns (err, value) pair, where "err" is None if no error
         """
@@ -151,7 +162,7 @@ class BoardConnection:
 
 
     def send_command(self, command: int, size: int = 0, offset: int = 0, *,
-                     extra_data: Optional[bytes]=None, no_retry: bool = False) -> Tuple[Optional[str], int]:
+                     extra_data: Optional[bytes]=None, no_retry: bool = False) -> int:
         """Send command, retrying as needed, raising exception on failure
         Return response value"""
         while True:
@@ -169,15 +180,16 @@ class BoardConnection:
             raise Exception(
                 f'Remote error from command (0x{command:X}, 0x{size:X}, 0x{offset:X}): {err} (0x{val:X})')
 
-    def enter_loader(self):
+    def enter_loader(self) -> None:
         """Reboot device and enter programming mode.
         Sets self.props, raises on exception
         """
         logger = self.logger.getChild('unlock')
 
-        self._st.setDTR(1)  # Optional, Linux does this by default
+        # setDTR(1) is optional, Linux does this by default on port open
+        self._st.setDTR(1) # type: ignore
         time.sleep(0.1)
-        self._st.setDTR(0)
+        self._st.setDTR(0) # type: ignore
 
         logger.info('Power cycled, waiting for device to respond')
 
@@ -208,19 +220,24 @@ class BoardConnection:
             logger.warning(f'Ignoring unexpected unlock response: {line!a}')
 
         # Parse "k1=v2 k2=v2" into dict
-        props = dict(kv.split("=", 1) for kv in mm.group(1).split())
-        # Convert known fields to int
-        props.update(eeprom_size_kb=int(props['eeprom_size_kb'], 0),
-                     eeprom_page=int(props['eeprom_page'], 0))
+        rp = dict(kv.split("=", 1) for kv in mm.group(1).split())
+
+        # Convert props to struct
+        props = BoardProps(
+            eeprom_size_kb=int(rp.pop('eeprom_size_kb', '0'), 0),
+            eeprom_page=int(rp.pop('eeprom_page', '0'), 0),
+            proto_version=rp.pop('version', ''),
+            sw_version=f"{rp.pop('git', '(no-git)')} ({rp.pop('git_ts', 'unknown-ts')})",
+            others=rp,
+        )
         self.logger.debug(f'Raw device props: {props!a}')
 
         # Make a nicer debug output
-        pv = dict(props)
         self.logger.info("Device props: " + ", ".join([
-            f"v{pv.pop('version')}",
-            f"git {pv.pop('git')} ({pv.pop('git_ts')})",
-            f"EEPROM {pv.pop('eeprom_size_kb')} KB (page {pv.pop('eeprom_page')})"
-        ] + [f"{k}={v}" for k, v in pv.items()]))
+            f"proto v{props.proto_version}",
+            f"git {props.sw_version}",
+            f"EEPROM {props.eeprom_size_kb} KB (page {props.eeprom_page})"
+        ] + [f"{k}={v}" for k, v in props.others.items()]))
 
         self.props = props
 
@@ -228,7 +245,7 @@ class BoardConnection:
         self.ping()
 
 
-    def _ensure_stream_empty(self):
+    def _ensure_stream_empty(self) -> None:
         """Ensure stream is empty - should be called after any error to make sure there is no data left"""
         self._st.timeout = 0.1
         while True:
@@ -247,7 +264,7 @@ class BoardConnection:
         if value != random_echo:
             raise Exception(f'Ping failed, sent 0x{random_echo:0x4X}, got 0x{value:04X}')
 
-    def quit(self):
+    def quit(self) -> None:
         """Quit bootloader, do normal boot (start playing sounds)"""
         self.send_command(CMD_QUIT)
 
@@ -282,8 +299,9 @@ class BoardConnection:
         """Download raw data from device at given size and offset,
         then return it.
         """
+        assert self.props, 'Device not connected'
         if size is None:
-            size = max(0, self.props['eeprom_size_kb'] * 1024 - offset)
+            size = max(0, self.props.eeprom_size_kb * 1024 - offset)
         offset_str = ''
         if offset:
             offset_str = f' (at offset 0x{offset:X})'
@@ -308,7 +326,7 @@ class BoardConnection:
                 raise Exception('CRC mismatch after download_raw')
         return data
 
-    def remote_crc_calc(self, size, offset, *, expect_empty=False):
+    def remote_crc_calc(self, size: int, offset: int, *, expect_empty: bool=False) -> int:
         """Calculate CRC of the specified region of remote flash"""
         crc = None
         self.logger.info(f'Calculating CRC of {size} bytes at offset 0x{offset:X}')
@@ -325,9 +343,12 @@ class BoardConnection:
             todo -= step
             pos += step
 
+        if crc is None:  # Special-case zero-byte CRC
+            crc = self.send_command(CMD_CALC_CRC, size=0, offset=offset)
+
         dt = time.time() - t0
         maybe_empty = ''
-        if crc == crc16_mcrf([0xff] * size):
+        if crc == crc16_mcrf(b'\xff' * size):
             maybe_empty = " (IT'S EMPTY)"
         self.logger.info(f'Calculated remote CRC of (0x{offset:X}+{size}) in {dt:.2f}sec '
                          f'({size/1024.0/dt:.1f} KB/sec): 0x{crc:04X}{maybe_empty}')
@@ -336,19 +357,20 @@ class BoardConnection:
         return crc
 
 
-    def upload(self, *, data, offset=0, verify=False):
+    def upload(self, *, data: bytes, offset: int = 0, verify: bool = False) -> None:
         """Upload raw stream to the device
         Raises on error.
         """
+        assert self.props, 'Device not connected'
         logger = self.logger.getChild('upload')
         size = len(data)
         logger.info(f'Uploading {size} bytes at offset 0x{offset:X}')
         t0 = time.time()
         uploaded = 0
-        assert (offset % self.props['eeprom_page']) == 0, f'unaligned writes (at {offset}) not supported'
+        assert (offset % self.props.eeprom_page) == 0, f'unaligned writes (at {offset}) not supported'
         while uploaded < size:
             # Upload in required blocks
-            block_len = min(size - uploaded, self.props['eeprom_page'])
+            block_len = min(size - uploaded, self.props.eeprom_page)
             self.send_command(CMD_WRITE_MEM, size=block_len, offset=offset + uploaded,
                               extra_data=data[uploaded:uploaded + block_len])
 
@@ -368,18 +390,19 @@ class BoardConnection:
                 logger.info(f'Calculated remote CRC of uploaded data: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
                 raise BoardError('CRC mismatch after upload')
 
-    def erase(self, *, size=None, offset=0, verify=False):
+    def erase(self, *, size: Optional[int] = None, offset: int = 0, verify: bool = False) -> None:
         """Erase selected chip region (entire chip by default)"""
+        assert self.props, 'Device not connected'
         if size is None:
-            size = max(0, self.props['eeprom_size_kb'] * 1024 - offset)
+            size = max(0, self.props.eeprom_size_kb * 1024 - offset)
 
-        assert (offset % self.props['eeprom_page']) == 0, f'unaligned erase (at {offset}) not supported'
+        assert (offset % self.props.eeprom_page) == 0, f'unaligned erase (at {offset}) not supported'
         self.logger.info(f'Erasing {size} bytes at offset 0x{offset:X}')
 
         t0 = time.time()
         todo, pos = size, offset
         while todo > 0:
-            step = min(todo, self.props['eeprom_page'])
+            step = min(todo, self.props.eeprom_page)
             self.send_command(CMD_ERASE, size=step, offset=pos)
             # TODO progress report
             todo -= step
@@ -417,7 +440,7 @@ def _read_raw(filename: str, size: Optional[int]) -> bytes:
     return data
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
 
     parser.add_argument('-P', '--serial-port',
@@ -450,14 +473,15 @@ def main():
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s.%(msecs).3d [%(levelname).1s] %(name)s: %(message)s", datefmt="%T"
+        format="[%(relativeCreated)5d %(levelname).1s] %(name)s: %(message)s"
     )
 
     conn = BoardConnection(port=args.serial_port)
     conn.enter_loader()
 
     if args.info:
-        print(json.dumps(conn.props, indent=4))
+        assert conn.props
+        print(json.dumps(dataclasses.asdict(conn.props), indent=4))
 
     if args.download_raw:
         data = conn.download(size=args.size, offset=args.offset, verify=args.verify)

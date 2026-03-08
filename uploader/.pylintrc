@@ -1,0 +1,17 @@
+[tool.pylint.main]
+persistent = false
+jobs = 4
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pylint.reports]
+score = false
+
+[tool.pylint."messages control"]
+disable =
+   logging-fstring-interpolation, fixme, missing-function-docstring,
+   use-dict-literal, broad-exception-raised, logging-not-lazy,
+   consider-using-f-string, too-many-branches, too-many-statements,
+   too-many-arguments, too-many-function-args, too-many-locals, duplicate-code,
+   wrong-import-position

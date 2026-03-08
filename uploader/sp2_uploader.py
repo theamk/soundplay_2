@@ -19,8 +19,9 @@
 # ]
 # ///
 """
-A tool to talk to soundplay_2 board, and upload sounds to it
+A tool to talk to soundplay_2 board, and upload sounds to it.
 
+Main user-accessible CLI.
 """
 
 import argparse
@@ -33,6 +34,8 @@ import struct
 import subprocess
 import sys
 
+# Skip __pycache__ dir, our files are small
+sys.dont_write_bytecode = True
 from sp2_connection import BoardConnection, BoardError
 
 HEADER_MAX_LEN = 256
@@ -125,7 +128,7 @@ def read_input(filenames):
     return result
 
 
-def download_header(conn: BoardConnection):
+def download_header(conn: BoardConnection) -> None:
     """Download start of eeprom, where header is.
     Print debug info about it
     """
@@ -249,6 +252,7 @@ def main():
         data = read_input(args.name)
 
     if args.convert_to_raw:
+        assert data
         logging.info('Generated new raw file')
         for k, v in decode_header(data).items():
             logging.info(f"  {k} = {v}")
@@ -270,6 +274,7 @@ def main():
         download_header(conn)  # Show new header after operation
 
     if args.upload:
+        assert data
         conn.upload(data=data, verify=args.verify)
         download_header(conn)  # Show new header after operation
 
