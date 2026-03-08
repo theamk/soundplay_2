@@ -24,78 +24,219 @@ A tool to talk to soundplay_2 board, and upload sounds to it.
 Main user-accessible CLI.
 """
 
-#from typing import Optional
+from typing import Optional
 import argparse
 import logging
+import os
 import sys
 
 # Skip __pycache__ dir, our files are small
 sys.dont_write_bytecode = True
 from sp2_connection import BoardConnection, BoardError
 import sp2_audio
-from sp2_memory import HEADER_MAX_LEN, MemoryContents
+from sp2_memory import HEADER_MAX_LEN, MemoryContents, FileFormatError
 
 
-def read_input(filenames: list[str]) -> MemoryContents:
-    """
-    Read input filename(s) and generate raw stream (flash contents), including partition
-    table.
+class Uploader:
+    """A high-level class for generic uploader operations"""
+    def __init__(self, serial_port: Optional[str] = None, raw_file: Optional[str] = None):
 
-    @returns bytes, a flash memory contents
-    """
-    #logger = logging.getLogger('read_input')
+        self._conn = None
+        self._raw_file = raw_file
+        self.logger = logging.getLogger('uploader')
+        self.memory = MemoryContents()
+        # If true, need to update header
+        self.need_update = False
+        # If true, need to send new tracks (if non-empty, we guarantee self.need_update is set too)
+        self.need_update_tracks: list[int] = []
 
+        if raw_file:
+            assert not serial_port, 'Only one of serial_port and raw_file can be used'
+        else:
+            self._conn = BoardConnection(port=serial_port)
+            self._conn.enter_loader()
 
-    mc = MemoryContents()
-    for filename in filenames:
-        mc = mc.with_track(sp2_audio.read_one_file(filename))
-    return mc
+        self.fetch_state()
 
+    def fetch_state(self) -> None:
+        """
+        Fetch the state from the device (or file) and replace self.memory with it.
+        Clears pending changes.
+        """
+        if self.need_update:
+            self.logger.warning('Discarding pending changes due to fetch_state()')
+        self.logger.info('Reading headers from device')
+        if self._conn:
+            data = self._conn.download_data_block(size=HEADER_MAX_LEN, offset=0)
+        else:
+            assert self._raw_file
+            try:
+                with open(self._raw_file, 'rb') as f:
+                    data = f.read(HEADER_MAX_LEN)
+            except FileNotFoundError:
+                data = b''
 
-def download_header(conn: BoardConnection) -> None:
-    """Download start of eeprom, where header is.
-    Print debug info about it
-    """
-    logger = logging.getLogger('board')
-    logger.info('Checking existing EEPROM content')
-    data = conn.download_data_block(size=HEADER_MAX_LEN, offset=0)
-    mc = MemoryContents.from_header(data)
-    for s in mc.warnings:
-        logger.info(f'| Warning: {s}')
-        return
-    for track in mc.tracks:
-        logger.info(f'| Track {track}')
+        self.memory = MemoryContents.from_header(data)
+        # Clear any pending updates
+        self.need_update = False
+        self.need_update_tracks.clear()
+        self.show_state()
+
+    def show_state(self) -> None:
+        """Log current state. Mostly for TUI use"""
+        self.logger.info('Current content:')
+        if self.need_update:
+            self.logger.info(f'| Pending changes found (to send: {self.need_update_tracks})')
+        self.logger.info(f'| Summary: {self.memory.summary}')
+        for track in self.memory.tracks:
+            change_flag = " [TO-SEND]" if track.num in self.need_update_tracks else ""
+            self.logger.info(f'| Track {track}{change_flag}')
+        for s in self.memory.warnings:
+            self.logger.info(f'| Warning: {s}')
+
+    def resume(self) -> None:
+        """
+        Exit loader and start playback, if any.
+
+        If there are any unapplied changes, they are discarded.
+        Class is invalid after that call, and must be re-created.
+        """
+        if self.need_update:
+            # If we had pending changes, we won't have any change to apply it anymore
+            self.logger.warning('Discarding pending changes (due to resume())')
+
+        if self._conn:
+            self._conn.quit()
+        else:
+            logging.info('Ignoring "resume" command on raw file')
+
+    def full_erase(self, *, verify: bool = False) -> None:
+        """Execute full erase on the chip.
+        This takes some time, but leaves no trace of previous data.
+
+        This is executed immediately, and any unapplied changes are discarded.
+        """
+        if self._conn:
+            self.logger.info('Erasing entire chip content')
+            self._conn.erase(verify=verify)
+        else:
+            assert self._raw_file
+            self.logger.info('Deleting: {self._raw_file}')
+            os.unlink(self._raw_file)
+        self.fetch_state()
+
+    def clear_tracks(self) -> None:
+        """
+        Clears pending tracks.
+
+        Does not write anything until apply_changes() is called.
+        """
+        self.logger.info(f'Clearing {len(self.memory.tracks)} existing tracks')
+        self.memory = MemoryContents()
+        # Need to update header, but no need to send any of the tracks anymore
+        self.need_update = True
+        self.need_update_tracks.clear()
+
+    def append_file(self, af: sp2_audio.AudioFile) -> None:
+        """
+        Add a track to a current track list.
+
+        Does not write anything until apply_changes() is called.
+        """
+        self.memory, new_track = self.memory.with_track(af)
+        self.logger.info(f'Appended new track: {new_track}')
+        # Mark thread as "need to upload"
+        self.need_update = True
+        self.need_update_tracks.append(new_track.num)
+
+    def set_flags(self, track_num: int, flags: int) -> None:
+        self.memory, modified = self.memory.with_track_flags(track_num, flags)
+        if modified:
+            self.logger.info(f'Flags for track {track_num} updated to 0x{flags:X}')
+            self.need_update = True
+        else:
+            self.logger.info(f'Flags for track {track_num} were already 0x{flags:X}')
+
+    def _send_block(self, data: bytes, offset: int, *, verify: bool = False) -> None:
+        if self._conn:
+            end = offset + len(data)
+            assert self._conn.props
+            eeprom_size = self._conn.props.eeprom_size_kb * 1024
+            if end > eeprom_size:
+                raise BoardError(
+                    'Cannot upload: out of space. '
+                    f'Device has {eeprom_size/1024.0:.1f}KB, need {end/1024.0:.1f}KB')
+            self._conn.upload(data=data, offset=offset, verify=verify)
+        else:
+            assert self._raw_file
+            self.logger.info(f'Writing {len(data)} bytes to {self._raw_file!a}')
+            with open(self._raw_file, 'r+b') as f:
+                f.seek(offset)
+                assert f.tell() == offset
+                f.write(data)
+
+    def apply_changes(self, verify: bool) -> None:
+        if not self.need_update:
+            self.logger.info('No changes to apply')
+            return
+
+        for num in self.need_update_tracks:
+            self.logger.info(f'Writing track {num}')
+            data, offset = self.memory.render_track(num)
+            self._send_block(data, offset=offset, verify=verify)
+
+        self.logger.info('Writing header')
+        self._send_block(self.memory.render_header(), offset=0, verify=verify)
+
+        self.need_update = False
+        self.fetch_state()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        usage="Upload or change content on the atached soundplay_2 device.\n\n"
+        "If filename is specified, will replace/append to the chip ")
 
     parser.add_argument('name', nargs='*',
-                        help='Input filename')
+                        help='Filename(s) to write. Will replace existing content unless --append is specified.')
 
-    parser.add_argument('-P', '--serial-port',
-                        help='Serial port name, default autodetect')
-    parser.add_argument('-v', '--verbose', action='store_true',
-                        help='Show more output')
+    srcgroup = parser.add_argument_group('Connection').add_mutually_exclusive_group()
+    srcgroup.add_argument('--auto-serial-port', action='store_true',
+                          help='Auto-detect serial port (default)')
+    srcgroup.add_argument('-P', '--serial-port',
+                          help='Serial port name, default autodetect')
+    srcgroup.add_argument('--file', metavar='NAME.sp2raw',
+                          help='Read/write from raw file, do not connect to serial')
 
     actgroup = parser.add_argument_group('Action').add_mutually_exclusive_group()
     actgroup.add_argument('--info', action='store_true',
                           help='Read remote info, show on screen (default if no args are given)')
-    actgroup.add_argument('--upload', action='store_true',
-                          help='Upload given file to flash (default if filename is given)')
-    actgroup.add_argument('--erase', action='store_true',
-                          help='Erase entire chip')
-    actgroup.add_argument('--convert-to-raw', action='store_true',
-                          help='Convert input files to raw, print to stdout')
+    actgroup.add_argument('--replace', action='store_true',
+                          help='Replace flash contents with given files (default if filename is given)')
+    actgroup.add_argument('--append', action='store_true',
+                          help='Append given files as tracks to flash')
 
-    parser.add_argument('-c', '--verify', action='store_true',
-                        help='After upload/download, verify flash crc32')
-    parser.add_argument('-r', '--resume', '--play', action='store_true',
-                        help='Quit loader after operation done, start playing sounds')
+    extrasgroup = parser.add_argument_group('Additional actions')
+    extrasgroup.add_argument('--full-erase', action='store_true',
+                             help='Fully erase entire chip before operation')
+    extrasgroup.add_argument('-c', '--verify', action='store_true',
+                             help='After upload/download/erase, verify flash crc32')
+    extrasgroup.add_argument('-f', '--flags', action='append', metavar='TRACK=0xNUM',
+                             help='Modify track flags (may be specified multiple times)')
+    extrasgroup.add_argument('-r', '--resume', '--play', action='store_true',
+                             help='Quit loader after operation done, start playing sounds')
+
+    # TODO: --download track:filename  -> download specific track to file.
+    parser.add_argument('-v', '--verbose', action='store_true',
+                        help='Show more output')
+    parser.add_argument('--dry-run', action='store_true',
+                        help="Don't actually write/upload anything, just pretend")
 
     args = parser.parse_args()
-    if (args.upload or args.convert_to_raw) and not args.name:
-        parser.error('Please specify filename for upload (or - for stdin)')
+    if args.info and args.name:
+        parser.error('Filenames make no sense with --info')
+    if args.full_erase and args.append:
+        parser.error('Cannot --append after --full-erase')
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -103,45 +244,43 @@ def main() -> None:
         format="[%(relativeCreated)5d %(levelname).1s] %(name)s: %(message)s"
     )
 
-    want_read = (args.convert_to_raw or args.upload)
-    if args.info or args.erase:
-        if args.name:
-            parser.error(f'This option does not accept filename ({args.name!a})')
-    elif want_read:
-        if not args.name:
-            parser.error('Input filename missing')
-    elif args.name:  # No options, but filename is specified
-        logging.debug('No action given, but have a filename - assuming upload')
-        args.upload = True
-        want_read = True
+    # Parse all inputs before connecting
+    inputs_af = [sp2_audio.read_one_file(name) for name in args.name]
 
-    data = None
-    if want_read:
-        data = read_input(args.name)
+    flag_steps: list[tuple[int, int]] = []
+    for arg in (args.flags or []):
+        try:
+            key, val = arg.split(':', 1)
+            flag_steps.append((int(key), int(val, 0)))
+        except ValueError:
+            parser.error(f'Could not parse --flags value {arg!a}')
 
-    if args.convert_to_raw:
-        assert data
-        logging.info('Generated new raw file')
-        sys.stdout.buffer.write(data.render())
-        return
+    # Open port (or read file)
+    uploader = Uploader(serial_port=args.serial_port, raw_file=args.file)
 
-    conn = BoardConnection(port=args.serial_port)
-    conn.enter_loader()
+    if args.full_erase:
+        if args.dry_run:
+            uploader.clear_tracks()
+        else:
+            uploader.full_erase(verify=args.verify)
+    elif args.replace or (inputs_af and not args.append):
+        uploader.clear_tracks()
 
-    # Always show previous board state
-    download_header(conn)
+    for af in inputs_af:
+        uploader.append_file(af)
+    for num, flag in flag_steps:
+        uploader.set_flags(num, flag)
+    if inputs_af:
+        uploader.show_state()
 
-    if args.erase:
-        conn.erase(verify=args.verify)
-        download_header(conn)  # Show new header after operation
-
-    if args.upload:
-        assert data
-        conn.upload(data=data.render(), verify=args.verify)
-        download_header(conn)  # Show new header after operation
+    if not args.dry_run:
+        uploader.apply_changes(verify=args.verify)
+    else:
+        if uploader.need_update:
+            uploader.logger.info('Not applying changes - dry-run mode')
 
     if args.resume:
-        conn.quit()
+        uploader.resume()
 
     logging.info('Done')
 
@@ -149,9 +288,9 @@ def main() -> None:
 if __name__ == '__main__':
     try:
         main()
-    except BoardError as e:
+    except (BoardError, FileFormatError) as e:
         logging.error('Program failed, exiting')   # provide timestamp
-        raise SystemExit(f'Fatal: {e}') from None
+        raise SystemExit(f'Fatal {type(e).__name__}: {e}') from None
     except Exception as e:
         logging.error(f'Fatal unexpected error ({type(e)})')  # provide timestamp
         raise

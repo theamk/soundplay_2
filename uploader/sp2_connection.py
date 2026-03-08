@@ -23,7 +23,9 @@
 A low-level library (and a CLI) to talk to soundplay_2 board.
 
 This deals with raw data transfer, and does not know anything about actual meaning of
-EEPRPOM bytes - see sp2_uploader.py for this.
+EEPRPOM bytes - see sp2_memory.py for this.
+
+The protocol is defined in firmware/src/serial_port.c
 """
 
 from typing import Optional, Tuple, Dict
@@ -451,11 +453,11 @@ def main() -> None:
     actgroup = parser.add_argument_group('Actions (multiple are OK)')
     actgroup.add_argument('--info', action='store_true',
                           help='Read remote info, print to stdout as JSON')
-    actgroup.add_argument('--download-raw', metavar='NAME',
+    actgroup.add_argument('--download-raw', metavar='NAME.sp2raw',
                           help='Read remote flash contents, store as .raw file with given name')
     actgroup.add_argument('--erase', action='store_true',
                           help='Erase entire chip')
-    actgroup.add_argument('--upload-raw', metavar='NAME',
+    actgroup.add_argument('--upload-raw', metavar='NAME.sp2raw',
                           help='Upload given file to flash (default if filename is given)')
     actgroup.add_argument('--remote-crc', action='store_true',
                           help='Calculate CRC of remote area')
