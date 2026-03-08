@@ -24,24 +24,19 @@ A tool to talk to soundplay_2 board, and upload sounds to it.
 Main user-accessible CLI.
 """
 
+#from typing import Optional
 import argparse
-import binascii
 import logging
-import os
-import struct
 import sys
 
 # Skip __pycache__ dir, our files are small
 sys.dont_write_bytecode = True
 from sp2_connection import BoardConnection, BoardError
 import sp2_audio
+from sp2_memory import HEADER_MAX_LEN, MemoryContents
 
-HEADER_MAX_LEN = 256
-HEADER_MAGIC = 0xBC325053 # little-endian "SP2\xBC" [0x53, 0x50, 0x32, 0xBC]
-HEADER_FILE_STRUCT = struct.Struct('<HHLL')
-HEADER_STRUCT = struct.Struct('<I' + str(HEADER_FILE_STRUCT.size*4) + 's')
 
-def read_input(filenames):
+def read_input(filenames: list[str]) -> MemoryContents:
     """
     Read input filename(s) and generate raw stream (flash contents), including partition
     table.
@@ -50,103 +45,29 @@ def read_input(filenames):
     """
     #logger = logging.getLogger('read_input')
 
-    if len(filenames) > 4:
-        raise ValueError(f'Too many inputs, max 4, got {len(filenames)}')
 
-    # Not a raw mode, build contents
-    file_headers = [b'\xff' * HEADER_FILE_STRUCT.size] * 4
-    name_block = b''
-    data_block = b''
-
-    for idx, filename in enumerate(filenames):
-        data = sp2_audio.read_one_file(filename).data
-        # File header
-        file_headers[idx] = HEADER_FILE_STRUCT.pack(
-            0,  # flags: uncompressed data
-            len(name_block) + HEADER_STRUCT.size, # start of filename offset
-            HEADER_MAX_LEN + len(data_block), len(data))   # start and length
-
-        # Record filename
-        filename_short = os.path.basename(filename).encode('utf-8')[:64]
-        name_block += (filename_short + b'\x00')
-
-        data_block += data
-        # Pad data to 256 byte block, and add another 256 bytes just in case
-        data_block += b'\xff' * (256*2 - (len(data_block) % 256))
-
-
-    # Pack fixed headers first
-    header = HEADER_STRUCT.pack(HEADER_MAGIC,  b''.join(file_headers))
-    # Next is zero-terminated filenames - ignored by firmware, for uploader too only
-    header += name_block
-
-    if len(header) > HEADER_MAX_LEN:
-        raise Exception(f'Oops, header too long ({len(header)} > {HEADER_MAX_LEN}). '
-                        'This could be fixed with dynamic header size, but it is not implemented yet')
-
-    # Prepend header, left-padded to 256 bytes
-    result = header.ljust(HEADER_MAX_LEN, b'\xff') + data_block
-    return result
+    mc = MemoryContents()
+    for filename in filenames:
+        mc = mc.with_track(sp2_audio.read_one_file(filename))
+    return mc
 
 
 def download_header(conn: BoardConnection) -> None:
     """Download start of eeprom, where header is.
     Print debug info about it
     """
-    conn.logger.info('Checking existing EEPROM content')
+    logger = logging.getLogger('board')
+    logger.info('Checking existing EEPROM content')
     data = conn.download_data_block(size=HEADER_MAX_LEN, offset=0)
-    header = dict(decode_header(data))
-    files = header.pop('files', {})
-    for k, v in header.items():
-        conn.logger.info(f"  {k} = {v}")
-    for i, v in files.items():
-        conn.logger.info(f"  file[{i}] = {v}")
-
-def decode_header(data):
-    """Given raw data (either full or initial bytes), extract and decode headers"""
-
-    if data[:HEADER_MAX_LEN].rstrip(b'\xff') == b'':
-        return dict(
-            summary='Device empty',
-            ok=False
-        )
-    magic, files_data = HEADER_STRUCT.unpack_from(data)
-    if magic != HEADER_MAGIC:
-        return dict(
-            summary=f'Invalid data, magic does not match (0x{magic:08X})',
-            raw_data=binascii.b2a_hex(data[:32], sep=':').decode(),
-            ok=False
-        )
-    files = dict()
-    max_size = HEADER_STRUCT.size
-    for fnum in range(len(files_data)//HEADER_FILE_STRUCT.size):
-        f_flag, f_name_offset, f_start, f_size = HEADER_FILE_STRUCT.unpack_from(
-            files_data, fnum*HEADER_FILE_STRUCT.size)
-        if f_flag == 0xFFFF and f_start == 0xFFFFFFFF: # Empty slot
-            continue
-        f_len_sec = f_size / 8000
-        f_name = data[f_name_offset:].split(b'\x00')[0].strip(b'\xff').decode('utf-8', errors='backslashreplace')
-
-        max_size = max(max_size, f_start + f_size)
-        file_summary = f"{f_name!a} ({f_len_sec:.1f} sec)"
-        if fnum != 0:
-            file_summary = f'[S{fnum}] {file_summary}'
-        files[fnum] = dict(summary=file_summary, name=f_name, size=f_size, start=f_start, seconds=f_len_sec,
-                           flag=f_flag)
-
-    summary = f'{max_size/1024.0:.1f}KB, ' +' + '.join(f['summary'] for f in files.values())
-    if len(files) == 0:
-        summary += 'No files uploaded'
-
-    return dict(
-        summary=summary,
-        total_size=max_size,
-        ok=True,
-        files=files
-    )
+    mc = MemoryContents.from_header(data)
+    for s in mc.warnings:
+        logger.info(f'| Warning: {s}')
+        return
+    for track in mc.tracks:
+        logger.info(f'| Track {track}')
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
 
     parser.add_argument('name', nargs='*',
@@ -201,9 +122,7 @@ def main():
     if args.convert_to_raw:
         assert data
         logging.info('Generated new raw file')
-        for k, v in decode_header(data).items():
-            logging.info(f"  {k} = {v}")
-        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.write(data.render())
         return
 
     conn = BoardConnection(port=args.serial_port)
@@ -218,7 +137,7 @@ def main():
 
     if args.upload:
         assert data
-        conn.upload(data=data, verify=args.verify)
+        conn.upload(data=data.render(), verify=args.verify)
         download_header(conn)  # Show new header after operation
 
     if args.resume:

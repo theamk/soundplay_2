@@ -48,6 +48,11 @@ class Compression(enum.Enum):
     # Not implemented yet
     # VOX = 2
 
+def calculate_duration_s(data_len: int, compression: Compression) -> float:
+    if compression == Compression.RAW8U        :
+        return data_len / 8000.0
+    assert False
+
 @dataclasses.dataclass(frozen=True)
 class AudioFile:
     """Audio file, in the board-compatible format"""
@@ -59,9 +64,7 @@ class AudioFile:
 
     @property
     def duration_s(self) -> float:
-        if self.compression == Compression.RAW8U:
-            return len(self.data) / 8000.0
-        assert False
+        return calculate_duration_s(len(self.data), self.compression)
 
     def size_whole_kb(self) -> int:
         """Size in KB, rounded up. This can be presented to user, and won't have
@@ -179,4 +182,3 @@ if __name__ == '__main__':
         main()
     except AudioError as err:
         sys.exit(f'FATAL AudioError: {err}')
-    
