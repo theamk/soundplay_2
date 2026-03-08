@@ -27,58 +27,19 @@ Main user-accessible CLI.
 import argparse
 import binascii
 import logging
-import math
 import os
-import shlex
 import struct
-import subprocess
 import sys
 
 # Skip __pycache__ dir, our files are small
 sys.dont_write_bytecode = True
 from sp2_connection import BoardConnection, BoardError
+import sp2_audio
 
 HEADER_MAX_LEN = 256
 HEADER_MAGIC = 0xBC325053 # little-endian "SP2\xBC" [0x53, 0x50, 0x32, 0xBC]
 HEADER_FILE_STRUCT = struct.Struct('<HHLL')
 HEADER_STRUCT = struct.Struct('<I' + str(HEADER_FILE_STRUCT.size*4) + 's')
-
-def _read_one_file(filename):
-    """Read a single input file, return "data" value (as bytes to be uploaded)"""
-    logger = logging.getLogger('read_input')
-
-    out_format = '-b8 -c1 -r8000 -eunsigned -traw -'.split()
-
-    if filename.startswith('sin:') or filename.startswith('sine:'):
-        # sine wave generation, format is FREQ[,duration][
-        parts = filename.split(':', 1)[1].split(',')
-        freq = float(parts[0])
-        duration = float(parts[1]) if len(parts) >= 2 else 1.0
-        # "-n" after "synth" means use full range (0..255), '-D' means do not dither (clean sine)
-        #cmd = ['sox', '-D', '-n'] + out_format + ['synth', '-n', str(duration), 'sin', str(freq), 'gain', '0.001']
-
-        # We want the full range (0..255), but it's suprisingly hard to get sox to produce it, it wants
-        # to leave "headroom" and stuff. So synthesize it ourselves.
-        sample_rate = 8000
-        step = freq * 2 * math.pi / sample_rate
-        data = bytes([int(127.5 + 128 * math.sin(step * i)) for i in range(int(duration * sample_rate))])
-    else:
-        # Generic decode
-        # -D decreases dynamic range, but also gets rid of the background noise
-        cmd = ['sox', '-D', filename] + out_format + 'gain -n -1 highpass 10 lowpass 4000'.split()
-        if logger.isEnabledFor(logging.DEBUG):
-            cmd.insert(1, '-V3')
-            logger.info('Running: ' + shlex.join(cmd))
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        if result.returncode:
-            raise Exception(
-                f'Ccould not convert input file ({result.returncode}): {result.stderr.decode().strip()}')
-        if result.stderr.strip():
-            logger.info(f'Converter output: {result.stderr.decode().strip()}')
-        data = result.stdout
-
-    logger.info(f'Converted {filename}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
-    return data
 
 def read_input(filenames):
     """
@@ -98,7 +59,7 @@ def read_input(filenames):
     data_block = b''
 
     for idx, filename in enumerate(filenames):
-        data = _read_one_file(filename)
+        data = sp2_audio.read_one_file(filename).data
         # File header
         file_headers[idx] = HEADER_FILE_STRUCT.pack(
             0,  # flags: uncompressed data
@@ -185,18 +146,6 @@ def decode_header(data):
     )
 
 
-def play_data_locally(data):
-    """Given "data", play it on local machine
-    """
-    # TODO: check header from hinfo
-    _hinfo = decode_header(data)
-    cmd = 'play -t raw -r 8k -c1 -b8 -e unsigned -'.split()
-    logging.info('Running: ' + shlex.join(cmd))
-    result = subprocess.run(cmd, input=data[256:], check=False)
-    if result.returncode != 0:
-        raise BoardError(f'Local playback failed ({result.returncode})')
-
-
 def main():
     parser = argparse.ArgumentParser()
 
@@ -217,8 +166,6 @@ def main():
                           help='Erase entire chip')
     actgroup.add_argument('--convert-to-raw', action='store_true',
                           help='Convert input files to raw, print to stdout')
-    actgroup.add_argument('--preview', action='store_true',
-                          help='Test quality: play file on local PC')
 
     parser.add_argument('-c', '--verify', action='store_true',
                         help='After upload/download, verify flash crc32')
@@ -235,7 +182,7 @@ def main():
         format="[%(relativeCreated)5d %(levelname).1s] %(name)s: %(message)s"
     )
 
-    want_read = (args.convert_to_raw or args.preview or args.upload)
+    want_read = (args.convert_to_raw or args.upload)
     if args.info or args.erase:
         if args.name:
             parser.error(f'This option does not accept filename ({args.name!a})')
@@ -257,10 +204,6 @@ def main():
         for k, v in decode_header(data).items():
             logging.info(f"  {k} = {v}")
         sys.stdout.buffer.write(data)
-        return
-
-    if args.preview:
-        play_data_locally(data)
         return
 
     conn = BoardConnection(port=args.serial_port)
