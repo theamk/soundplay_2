@@ -28,6 +28,7 @@ from typing import Optional
 import argparse
 import logging
 import os
+import re
 import sys
 
 # Skip __pycache__ dir, our files are small
@@ -91,6 +92,7 @@ class Uploader:
         for track in self.memory.tracks:
             change_flag = " [TO-SEND]" if track.num in self.need_update_tracks else ""
             self.logger.info(f'| Track {track}{change_flag}')
+            self.logger.debug(f'  {track!a}')
         for s in self.memory.warnings:
             self.logger.info(f'| Warning: {s}')
 
@@ -110,6 +112,32 @@ class Uploader:
         else:
             logging.info('Ignoring "resume" command on raw file')
 
+    def download_all(self, dest_dir: str, verify: bool) -> None:
+        self.logger.info(f'Downloading remote contents to {dest_dir!a}')
+        if not self.memory.tracks:
+            self.logger.info('Nothing to do')
+            return
+        os.makedirs(dest_dir, exist_ok=True)
+        for track in self.memory.tracks:
+            outname = os.path.join(dest_dir, f'{track.num}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
+            # If we had flags, put them into filename too
+            if track.flags:
+                outname += f'.f0x{track.flags:X}'
+            outname += '.' + track.compression.name.lower()
+
+            if self._conn:
+                data = self._conn.download(size=track.size, offset=track.start, verify=verify)
+            else:
+                assert self._raw_file
+                with open(self._raw_file, 'rb') as f:
+                    f.seek(track.start)
+                    data = f.read(track.size)
+                assert len(data) == track.size, f'File truncated: {track.size=}, {len(data)=}'
+
+            self.logger.info(f'Writing {len(data)} bytes to {outname!a}')
+            with open(outname, 'wb') as f:
+                f.write(data)
+
     def full_erase(self, *, verify: bool = False) -> None:
         """Execute full erase on the chip.
         This takes some time, but leaves no trace of previous data.
@@ -121,8 +149,11 @@ class Uploader:
             self._conn.erase(verify=verify)
         else:
             assert self._raw_file
-            self.logger.info('Deleting: {self._raw_file}')
-            os.unlink(self._raw_file)
+            self.logger.info(f'Deleting: {self._raw_file}')
+            try:
+                os.unlink(self._raw_file)
+            except FileNotFoundError:
+                pass
         self.fetch_state()
 
     def clear_tracks(self) -> None:
@@ -170,6 +201,9 @@ class Uploader:
         else:
             assert self._raw_file
             self.logger.info(f'Writing {len(data)} bytes to {self._raw_file!a}')
+            # Create file if needed (and close it - according to docs, 'a' can ignore seek "on some Unix systems")
+            open(self._raw_file, 'ab').close()  # pylint: disable=consider-using-with
+
             with open(self._raw_file, 'r+b') as f:
                 f.seek(offset)
                 assert f.tell() == offset
@@ -217,14 +251,21 @@ def main() -> None:
                           help='Append given files as tracks to flash')
 
     extrasgroup = parser.add_argument_group('Additional actions')
-    extrasgroup.add_argument('--full-erase', action='store_true',
-                             help='Fully erase entire chip before operation')
-    extrasgroup.add_argument('-c', '--verify', action='store_true',
-                             help='After upload/download/erase, verify flash crc32')
-    extrasgroup.add_argument('-f', '--flags', action='append', metavar='TRACK=0xNUM',
-                             help='Modify track flags (may be specified multiple times)')
-    extrasgroup.add_argument('-r', '--resume', '--play', action='store_true',
-                             help='Quit loader after operation done, start playing sounds')
+    extrasgroup.add_argument(
+        '--download-all', metavar='DIR',
+        help='Before updating, download every track into specified DIR (will be created as needed)')
+    extrasgroup.add_argument(
+        '--full-erase', action='store_true',
+        help='Fully erase entire chip before updating (if not specified, will do quick-erase as needed)')
+    extrasgroup.add_argument(
+        '-c', '--verify', action='store_true',
+        help='After upload/download/erase, verify flash crc32')
+    extrasgroup.add_argument(
+        '-f', '--flags', action='append', metavar='TRACK=0xNUM',
+        help='Modify track flags (may be specified multiple times)')
+    extrasgroup.add_argument(
+        '-r', '--resume', '--play', action='store_true',
+        help='Quit loader after operation done, start playing sounds')
 
     # TODO: --download track:filename  -> download specific track to file.
     parser.add_argument('-v', '--verbose', action='store_true',
@@ -257,6 +298,9 @@ def main() -> None:
 
     # Open port (or read file)
     uploader = Uploader(serial_port=args.serial_port, raw_file=args.file)
+
+    if args.download_all:
+        uploader.download_all(dest_dir=args.download_all, verify=args.verify)
 
     if args.full_erase:
         if args.dry_run:

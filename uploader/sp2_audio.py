@@ -40,7 +40,9 @@ import sys
 
 
 class Compression(enum.Enum):
-    """Audio formats supported by the board"""
+    """Audio formats supported by the board
+    Lowercased version of enum names are also used as file extensions.
+    """
     # Unsigned, mono, 8 bit, 8000 Hz
     RAW8U = 1
 
@@ -107,22 +109,33 @@ def read_one_file(filename: str) -> AudioFile:
         sample_rate = 8000
         step = freq * 2 * math.pi / sample_rate
         data = bytes([int(127.5 + 128 * math.sin(step * i)) for i in range(int(duration * sample_rate))])
+        logger.info(f'Generated based on {filename!a}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+        return AudioFile(name=name, data=data, compression=Compression.RAW8U)
 
-    else:
-        # Generic decode
-        # -D decreases dynamic range, but also gets rid of the background noise
-        cmd = ['sox', '-D', filename] + out_format + 'gain -n -1 highpass 10 lowpass 4000'.split()
-        if logger.isEnabledFor(logging.DEBUG):
-            cmd.insert(1, '-V3')
-        logger.debug('Running: ' + shlex.join(cmd))
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        if result.returncode:
-            raise AudioError(
-                f'Could not convert input file ({result.returncode}): {result.stderr.decode().strip()}')
-        if result.stderr.strip():
-            logger.info(f'Converter output: {result.stderr.decode().strip()}')
-        data = result.stdout
-        name = os.path.basename(filename)
+    if filename.endswith('.raw8u'):
+        # Raw data, pass as-is
+        with open(filename, 'rb') as f:
+            data = f.read()
+        name = os.path.splitext(os.path.basename(filename))[0]  # Split trailer
+        logger.info(f'Read raw file {filename!a}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+        return AudioFile(name=name, data=data, compression=Compression.RAW8U)
+
+    # Generic decode
+    # -D decreases dynamic range, but also gets rid of the background noise
+    cmd = ['sox', '-D', filename] + out_format + 'gain -n -1 highpass 10 lowpass 4000'.split()
+    if logger.isEnabledFor(logging.DEBUG):
+        cmd.insert(1, '-V3')
+    logger.debug('Running: ' + shlex.join(cmd))
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if result.returncode:
+        raise AudioError(
+            f'Could not convert input file ({result.returncode}): {result.stderr.decode().strip()}')
+    if result.stderr.strip():
+        logger.info(f'Converter output: {result.stderr.decode().strip()}')
+    data = result.stdout
+    name = os.path.basename(filename)
+
+    # TODO: strip silence at the beginning/end. Either directly remove 0x80 bytes, or use "silence" filter.
 
     logger.info(f'Converted {filename!a}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
     return AudioFile(name=name, data=data, compression=Compression.RAW8U)
