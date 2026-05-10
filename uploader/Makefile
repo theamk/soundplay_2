@@ -1,13 +1,16 @@
-.PHONY: lint pylint mypy
+.PHONY: lint pylint mypy pyright
 
-lint: pylint mypy
+lint: pylint mypy pyright
 
 pylint:
-	uv run --with 'pylint==4.0.5,pyserial' pylint *.py
+	uv run --extra lint pylint *.py
 
 mypy:
-	uv run --with 'mypy==1.19.1,pyserial,types-pyserial' mypy *.py
+	uv run --extra lint mypy *.py
+
+pyright:  # For vs.code compat
+	uv run --extra lint pyright
 
 clean:
-	rm -rf *~ .*~ __pycache__ .venc .mypy_cache
+	rm -rf *~ .*~ __pycache__ .venv .mypy_cache .pytest_cache
 

@@ -1,0 +1,20 @@
+[project]
+name = "sp2_uploader"
+version = "0.0.1"
+requires-python = ">=3.11"
+license = "GPLv3"
+dependencies = [
+   "pyserial",
+   "types-pyserial"
+]
+
+[project.optional-dependencies]
+lint = [
+   "pylint==4.0.5",
+   "mypy==1.19.1",
+   "pyright==1.1.409",
+]
+
+[tool.pyright]
+pythonVersion = "3.11"
+pythonPlatform = "Linux"
