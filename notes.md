@@ -30,7 +30,7 @@ A problem:
 
 Testing notes:
 - Power consumtion is good
-  - Can get up to 2.8.uA in sleep mode, years on AAA batteries
+  - Can get up to 2.8uA in sleep mode, years on AAA batteries
 
 - Part selection has some bugs, but fixable
   - Tried 2 speakers:
@@ -55,23 +55,34 @@ Testing notes:
      - Alternative: no volume control at all, fix gain at max no-clip volume, decrease in software
      - Idea: make it 3-position switch, make loop/once a 3-pos switch as well to have fewer diff parts
 
-- Audio processing is oscillating
-    Default setup:
-     - Gain too high: clipping stars at 20%-25% of the volume potentiometer position
-  -  - There is oscillation at audio amp output
-       - depends on output level, at 0/max, could be as high as 200-500mV P-P
+- Audio output is pretty noisy on the scope, I can hear faint hissing:
+   - Default setup (unmodified board):
+     - Loaded 'sine:200,2' track
+     - Voltage on volume control input (R6/C5/RV1 connection)
+         - Good range: 15mV to 3.5V (@4V Vcc)
+         - Correct base freq (200 Hz)
+         - Superimposed are "steps" at sampling rate (8KHz)
+           - Each one is a clear ramp, maybe first 25% is distinct transition, then it goes flat-like.
+           - For 200KHz, it's ~350mV mid-wave.. determined by input signal shape
+         - Also superimposed is original PWM carrier frequency (128KHz, as this board has RATE_2X)
+           - Close to triangle shape, P-P is ~200mV (6-7 LSB @ 7-bit resolution)
+         - This indicates the first R/C filter (R6/C5) is not nearly agressive enough, and letting too many high frequencies through
+     - Voltage on speaker connection
+       - Gain too high: clipping stars at 20%-25% of the volume potentiometer position
+       - Good range: clipping starts only at 0-4V range (gain at that stage is ~1.1x)
+       - 8KHz Steps got _much_ worse:
+         - at the sine's topmost/bottom-most point, there is 1V p-p superimposed
+       - A large part of this is 128KHz noise: it's 500mV P-P now at the worst
+       - Too much gain at high frequencies? C6/R5 cut off at 79Hz, perhaps C6 should be increased
   - Test 1: replace 47K feedback with 20K + 5(nF?pF?) in parallel
        - (Goal was 20K + 2nF in parallel (3978Hz cutoff) but did not have that capacitor on-hand)
-       - Enabled "RATE_2K" mode which only has 7 bit of data but runs PWM @128 KHz
-       - Measuring on battery power (3.9V according to my scope, ~30mV/LSB)
-           - After PWM filter, 0..3.5V output, with noise: 128KHz sawtooth @ 110mV amplitude
-            (that's 4LSBs, or 5 effective bits)
-           - Volume control is more useful: clipping starts at 45% or so
-            (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
-        - Still output oscillation: ~19KHz, ~0.6V (very similar to unmodified circuit)
-       - UPDATE: seems like a scope artifact? Shape changes with time/div settings, and if I put digital
-       PWM on ch 2, it appears with same frequency (~19KHz or more). There is something there, but i cannot
-       tell what until I get the better scope.
+       - No changes on volume control input that I can see
+       - Voltage on speaker connection:
+         - Volume control is more useful: clipping starts at 45% or so
+           (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
+         - Noise is 750mV P-P
+            - 8KHz steps contribute ~250mV p-p
+            - 128KHz carrier contributes ~500mV p-p
   - Test 2: replace 47K feedback with 12K
        - This brings op-amp gain to <1, and should prevent any oscillation, esp given datasheet claims "unity-gain stable"
        - Measuring on battery power (3.9V according to my scope)
@@ -84,6 +95,20 @@ Testing notes:
   - Idea: maybe 1.2K pre-filter to 2.2K (this increases cutoff to 2192Hz, so we'll have -6dB @ 4KHz)
   - TODO adjust feedback circuit just in case: add feedback cap
 
-- Maybe make A/B inputs more robust?
+Hardware improvement ideas:
+- Get rid of the LOOP switch, we can do it in firmware, re-label button as "TEST"
+- More external inputs is good.. board supports INT0..INT4 as wake-up, so maybe break them all out (except leave one for button)?
+   - Can do 6x1 header, with optional middle connection: VCC GND A B C D
+   - INT0 and INT1 are especially important, as they support raising edge triggers
+   - Make silk-screen for shrouded connector
+- Red LED is boring, can we do green or yellow?
+- Add placeholder for 2nd EEPROM, so one can double capacity if needed.
+  - Make sure A pins can be changed as needed - add easy-to-cut traces
+- Maybe make external inputs more robust?
   - For example add diode (and series resistance) so one can power through them.
-    - This will allow compatibility with sequencers if we invert levels in software (and get pull-downs)
+    - This will allow compatibility with electro-pictures sequencers if we invert levels in software (and get pull-downs)
+- Do we have space for AUX OUT, ideal with power transistor? Think flashing eyes while speaking...
+
+Software improvement ideas:
+- Programming protocol: play track X, then stop. Use to preview tracks from UI using onboard speaker.
+- Audio processing: remove silence at the start and end
