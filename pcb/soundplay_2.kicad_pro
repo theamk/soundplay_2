@@ -37,9 +37,9 @@
         "other_text_thickness": 0.15,
         "other_text_upright": false,
         "pads": {
-          "drill": 2.2,
-          "height": 2.2,
-          "width": 2.2
+          "drill": 1.0,
+          "height": 1.7,
+          "width": 1.7
         },
         "silk_line_width": 0.15,
         "silk_text_italic": false,
@@ -60,55 +60,11 @@
       ],
       "drc_exclusions": [
         [
-          "courtyards_overlap|104925938|94755000|9b1ffa13-b1f7-492e-904e-369fb70740e9|b7a38401-0520-485f-a26d-0110adfea231",
-          ""
-        ],
-        [
-          "courtyards_overlap|105905000|89662411|b7a38401-0520-485f-a26d-0110adfea231|ecf9932b-f358-4d6c-a0be-aca0ca1316ce",
-          ""
-        ],
-        [
           "silk_edge_clearance|152785490|81279999|e0476273-e584-412e-b02e-7f07db0c5f24|9b834f8b-82cb-403f-ad71-bb614c4310e7",
           ""
         ],
         [
           "silk_over_copper|133254798|94380661|74875b9e-3cb9-47f5-9ae0-e03dec8a9428|00000000-0000-0000-0000-000000000000",
-          ""
-        ],
-        [
-          "silk_overlap|102760000|90170000|4f274c88-731a-48e7-b1e0-37213838c853|e7190f17-65d5-48d9-b094-463927ac49ac",
-          ""
-        ],
-        [
-          "silk_overlap|102760000|90170000|aff37792-ca35-48c1-9b0f-b3fc50478f7c|e7190f17-65d5-48d9-b094-463927ac49ac",
-          ""
-        ],
-        [
-          "silk_overlap|102760000|95140000|2097614b-c03d-4a51-84ae-e0298344fbd7|ab73f8b8-08e0-4fcd-985f-f6822234c6b6",
-          ""
-        ],
-        [
-          "silk_overlap|102760000|95357411|2097614b-c03d-4a51-84ae-e0298344fbd7|42c49dd7-bccd-4684-b92e-e0ba6dd157c4",
-          ""
-        ],
-        [
-          "silk_overlap|102868349|95140000|ab73f8b8-08e0-4fcd-985f-f6822234c6b6|f59cba9e-ec51-4cde-b08e-5b044b335d38",
-          ""
-        ],
-        [
-          "silk_overlap|105518349|90170000|4f274c88-731a-48e7-b1e0-37213838c853|c6f38e6a-71d3-40d5-afab-6792522bb070",
-          ""
-        ],
-        [
-          "silk_overlap|105518349|90170000|c6f38e6a-71d3-40d5-afab-6792522bb070|e25475f3-d1f6-48e1-a9a0-0d48264f0ad2",
-          ""
-        ],
-        [
-          "silk_overlap|105518349|90280000|7b8d638c-3e46-42f7-be04-f782b31c99fe|c6f38e6a-71d3-40d5-afab-6792522bb070",
-          ""
-        ],
-        [
-          "silk_overlap|105520000|90170000|e25475f3-d1f6-48e1-a9a0-0d48264f0ad2|e7190f17-65d5-48d9-b094-463927ac49ac",
           ""
         ],
         [

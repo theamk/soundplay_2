@@ -112,3 +112,26 @@ Hardware improvement ideas:
 Software improvement ideas:
 - Programming protocol: play track X, then stop. Use to preview tracks from UI using onboard speaker.
 - Audio processing: remove silence at the start and end
+
+Revision 2
+----------
+Major change with new focus - general "sound FX" device
+
+Changes:
+- Changed STC8H1K17T-33I-TSSOP20 (C20416479, $0.218)
+  to STC8H1K17-36I-TSSOP20 (C915675, $0.30 @ 50x+). Not sure why those are more
+  expensive, but they have much higher stock. I've also pre-ordered 50x to get lower price.
+- Added 2nd EEPROM footprint (unpopulated), with A2=1 (to support 2MBit chips)
+- Deleted LOOP switch, renamed button to TEST
+- Moved TEST button to P36/INT2, so we can have INT1 (with raising edge support) as TRIG_B
+- Moved AMP_OFF to P55 (TODO maybe other), to make space for TRIG_C
+- Made 6-pin TRIG connector, with JST "XH" footprint (still 2.54mm center, but can have polarized shroud)
+- Renamed AUX_* to TRIG_{A,B}. AMP_OFF is moved to make space for TRIG_C.
+- Added AUX_OUT - a high-side FET with 2-pin connector
+- Added C8, feedback cap (TODO determine value)
+- Added speaker "+"/"-" markers
+
+- TODO make sure all headers are aligned on 0.100 grid
+- TODO increase speaker pin hole diameter
+- TODO volume control fix
+- TODO adjust feedback circuit just in case: add feedback cap
