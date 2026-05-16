@@ -8687,15 +8687,15 @@
 	(symbol
 		(lib_id "Device:R_Potentiometer")
 		(at 149.86 144.78 0)
+		(mirror x)
 		(unit 1)
 		(exclude_from_sim no)
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(fields_autoplaced yes)
 		(uuid "ad901242-c6b4-485a-8550-75df302fb5a0")
 		(property "Reference" "RV1"
-			(at 147.32 143.5099 0)
+			(at 147.32 146.0501 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -8704,7 +8704,7 @@
 			)
 		)
 		(property "Value" "10K"
-			(at 147.32 146.0499 0)
+			(at 147.32 143.5101 0)
 			(effects
 				(font
 					(size 1.27 1.27)

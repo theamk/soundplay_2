@@ -58,28 +58,7 @@
           "width": 0.0
         }
       ],
-      "drc_exclusions": [
-        [
-          "silk_edge_clearance|152785490|81279999|e0476273-e584-412e-b02e-7f07db0c5f24|9b834f8b-82cb-403f-ad71-bb614c4310e7",
-          ""
-        ],
-        [
-          "silk_over_copper|133254798|94380661|74875b9e-3cb9-47f5-9ae0-e03dec8a9428|00000000-0000-0000-0000-000000000000",
-          ""
-        ],
-        [
-          "silk_overlap|134688734|91310661|74875b9e-3cb9-47f5-9ae0-e03dec8a9428|ea6e0615-1472-4f99-8855-bbc28b809baa",
-          ""
-        ],
-        [
-          "silk_overlap|134688734|93960661|691a6a3c-0dd2-4b3c-bf03-6e4fd464f703|74875b9e-3cb9-47f5-9ae0-e03dec8a9428",
-          ""
-        ],
-        [
-          "silk_overlap|134688734|96610661|07e64a8e-bc0f-4b69-b9c7-17032ff97f5e|74875b9e-3cb9-47f5-9ae0-e03dec8a9428",
-          ""
-        ]
-      ],
+      "drc_exclusions": [],
       "meta": {
         "version": 2
       },
