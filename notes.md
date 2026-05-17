@@ -130,11 +130,9 @@ Changes:
 - Added AUX_OUT - a high-side FET with 2-pin connector
 - Added C8, feedback cap (TODO determine value)
 - Added speaker "+"/"-" markers
-- Flipped volume potentiometer left/right side (to make CW louder, CCW quieter)x
-
-- TODO consider remove R2 (TEST_SW pull-up) or at least make U4.3 VCC cut-able
-- TODO voOA
-- TODO make sure all headers are aligned on 0.100 grid
-- TODO increase speaker pin hole diameter
-- TODO volume control fix
+- Flipped volume potentiometer left/right side (to make CW louder, CCW quieter)
+- Had to introduce first 0402 part (it's R2, TEST_SW pull-up)
+- Made sure all headers and mounting holes are aligned on 0.100" grid, PCB is is on 0.050" grid
+- Increased speaker pin hole diameter (2/1mm -> 2.1/1.1mm)
+- TODO Decreased gain, to increase useful volume control range: R4 47K -> 20K
 - TODO adjust feedback circuit just in case: add feedback cap
