@@ -50,23 +50,23 @@ Testing notes:
   - Volume control pot stop is too soft -> hard to use (known problem for this model)
   - Volume control pot is linear -> almost impossible to do super-quiet (could be because gain is too high)
   - TODO: fix somehow
-     - At the very least, decrease opeamp feedback to 12K to get reasoanable range
-     - Alternative: a 3/4 position switch
-     - Alternative: no volume control at all, fix gain at max no-clip volume, decrease in software
-     - Idea: make it 3-position switch, make loop/once a 3-pos switch as well to have fewer diff parts
+    - At the very least, decrease opamp feedback to 12K to get reasoanable range
+    - Alternative: a 3/4 position switch
+    - Alternative: no volume control at all, fix gain at max no-clip volume, decrease in software
+    - Idea: make it 3-position switch, make loop/once a 3-pos switch as well to have fewer diff parts
 
 - Audio output is pretty noisy on the scope, I can hear faint hissing:
-   - Default setup (unmodified board):
+   - Default setup (unmodified board), with old/bad scope:
      - Loaded 'sine:200,2' track
      - Voltage on volume control input (R6/C5/RV1 connection)
-         - Good range: 15mV to 3.5V (@4V Vcc)
-         - Correct base freq (200 Hz)
-         - Superimposed are "steps" at sampling rate (8KHz)
-           - Each one is a clear ramp, maybe first 25% is distinct transition, then it goes flat-like.
-           - For 200KHz, it's ~350mV mid-wave.. determined by input signal shape
-         - Also superimposed is original PWM carrier frequency (128KHz, as this board has RATE_2X)
-           - Close to triangle shape, P-P is ~200mV (6-7 LSB @ 7-bit resolution)
-         - This indicates the first R/C filter (R6/C5) is not nearly agressive enough, and letting too many high frequencies through
+       - Good range: 15mV to 3.5V (@4V Vcc)
+       - Correct base freq (200 Hz)
+       - Superimposed are "steps" at sampling rate (8KHz)
+         - Each one is a clear ramp, maybe first 25% is distinct transition, then it goes flat-like.
+         - For 200KHz, it's ~350mV mid-wave.. determined by input signal shape
+       - Also superimposed is original PWM carrier frequency (128KHz, as this board has RATE_2X)
+         - Close to triangle shape, P-P is ~200mV (6-7 LSB @ 7-bit resolution)
+       - This indicates the first R/C filter (R6/C5) is not nearly agressive enough, and letting too many high frequencies through
      - Voltage on speaker connection
        - Gain too high: clipping stars at 20%-25% of the volume potentiometer position
        - Good range: clipping starts only at 0-4V range (gain at that stage is ~1.1x)
@@ -74,26 +74,67 @@ Testing notes:
          - at the sine's topmost/bottom-most point, there is 1V p-p superimposed
        - A large part of this is 128KHz noise: it's 500mV P-P now at the worst
        - Too much gain at high frequencies? C6/R5 cut off at 79Hz, perhaps C6 should be increased
-  - Test 1: replace 47K feedback with 20K + 5(nF?pF?) in parallel
-       - (Goal was 20K + 2nF in parallel (3978Hz cutoff) but did not have that capacitor on-hand)
-       - No changes on volume control input that I can see
-       - Voltage on speaker connection:
-         - Volume control is more useful: clipping starts at 45% or so
-           (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
-         - Noise is 750mV P-P
-            - 8KHz steps contribute ~250mV p-p
-            - 128KHz carrier contributes ~500mV p-p
-  - Test 2: replace 47K feedback with 12K
-       - This brings op-amp gain to <1, and should prevent any oscillation, esp given datasheet claims "unity-gain stable"
-       - Measuring on battery power (3.9V according to my scope)
-         - Clipping starts at 55%-60% of volume control
-         - Output oscillation still exists, but different: ~66KHz @ 1V
-         - ... it's a raw PWM signal... not output oscillation
-       - Re-uploaded RATE_2X mode...
-       - Also using RATE_2K mode (based on previous tests, I think I will keep it always)
-       - Looks like scope glitch, see "Test 1"
-  - Idea: maybe 1.2K pre-filter to 2.2K (this increases cutoff to 2192Hz, so we'll have -6dB @ 4KHz)
-  - TODO adjust feedback circuit just in case: add feedback cap
+  - Test 1: replace R4=47K feedback with 20K + 5pF in parallel
+     - (Goal was 20K + 2nF in parallel (3978Hz cutoff) but did not have that capacitor on-hand)
+     - This was done with a much better scope
+     - Voltage on chip output (R6/P1.0): nice clean square wave, 0-4.73V, 128.57KHz
+     - Voltage on POT high pin (C5/R6, after first filter):
+       - Expected 200 Hz sine clearly visible
+       - Riding on that, 128KHz (7.8uS) triangle wave with ~300mV peak-to-peak
+         - Highest noise in the middle (where input slope is high), it's lower at the max/min value
+         - With R6=1.2K/C5=33nF we have 4019Hz cut-off, so we'd expect 150mV via simple formula
+         - falstaad sim shows 85mV to 230mV, depending on duty cycle
+       - Sampling rate of ~8KHz (125uS) is clearly visible, mid-sine it takes ~1/3-1/2 of that time to settle
+         - Note there is no "overshoot" - while things looks stair-y, they don't overshoot like 128KHz carrier does
+     - Voltage on POT slider pin: 1.49V P-P, very smooth-looking 200Hz
+       - Riding that is ~40-60mV 128KHz triangle, which would be ~120-180mV if scaled up
+     - Voltage on other side of C6 (C6/R6 conn): practically constant 2.32V
+       - <40mV noise, not even 200Hz sinewave is visible
+       - which means C6=0.1uF is likely too small?
+         - yep, at 200Hz it has 8K impedance, while it is 13 ohm @ 128 KHz. Compare to R5=20K and RV1=~2K equivalent
+         - Need to try making it 1uF or even more
+     - Voltage on (-) speaker connection:
+       - Volume control is more useful: clipping starts at 45% or so
+          - (for sine wave; subjectively, with complex clips, can set to 80% or more for overdrive)
+       - Rest of the step is done at max volume withotu clipping
+       - Noise is huge: 800-1000mV(!), but weird: it is biggest at max/min amplitude. At the lowest output:
+          - 8KHz steps contribute ~400mV p-p
+          - 128KHz carrier contributes ~620mV p-p
+       - Yep, C6 is too small - this explains why 128KHz carrier is so big.
+         - It is 0805, so up to 22uF possible
+       - Not sure where does the huge 8KHz carrier comes from though
+  - Test 2: Remove that 5pF cap, add 1.1uF in parallel to C6. Still has R4=20K
+    - Voltage on POT high: 4.08V P-P, 300mV @ 128KHz, same settling time - looks like almostno changes
+    - Voltage on POT slider: 140mV P-P, with 10mV of 128KHz noise riding on it.. No sign of 8KHz
+      - Scaled, this would be ~300mV - consistent with pot input
+    - Voltage on other side of C6: again, practically DC
+    - Voltage on (-) speaker connection
+      - Immediately started clipping, needed to tune down volume resistor to ~5%. Time to tweak R4 again.
+      - Noise looks better, ~340mV P-P now, inluding ~150mV @ 8KHz, ~190mV @ 128KHz
+    - Careful examination showed R5, which was supposed to be 20K, was C17521 - 2.2 ohm!
+  - Test 3: Fix R5 to 20K as supposed to be; same as before, C6||=1.1uF, R4=20K
+    - Tested on different sound track - sound much better, more low frequency, no high freq clipping-like noise.
+    - Voltage on (-) speaker connection
+      - Had to set volume to 100% and still no clipping, sounds like R5 needs to go back to 47K
+         - Got 3.86V p-p (0.34V to 4.22V, with Vcc=4.59V)
+      - Output is very much like POT in: only 128KHz nose, 8 KHz steps with no overshoot
+         - 128K noise is 210mV p-p -> which scales to 347mV ftom Test 2, pretty close to input
+  - Test 4: fresh board, fix R5=20K
+    - Had tiny speaker connected. Observation:
+      - High pitched hum - not something expected from 200Hz tone.
+      - Lack of actual 200Hz tone, at least until we get to saturation and non-linearities appear
+      - Noticeable voltage sag on battery (possibly via polyfuse?) - 4.7V drops to 3.83V at top of the sinewave
+      - This disappeared with regular speaker
+    - Voltage on (-) speaker connection
+      - Had to set volume to just under 50% to get max volume before clipping
+      - 8 KHz steps, ~260mV noise @ 128 KHz
+  - Test 5: board from test 4 (R5=20K), add C6||=1.1uF, add R4(=47K)||=4.6nF
+    - Wanted to add 1nF cap in parallel to opeamp feedback (R4, 47K) for 3.38kHz cut-off, but only found 4.7nF cap
+    - Voltage on (-) speaker connection: very smooth sine, 4.625V p-p (adjusted to max v/o clipping)
+       - no sign of steps, either 8Khz or 128Khz at all
+       - Testing with 2KHz tone: somewhat deformed sine with 1.26V p-p
+         - makes sense, F_cutoff=0.73KHz, gain@2KHz -9dB, or about 35%
+    - Seems like a success, 1nF cap sounds like a good idea
 
 Hardware improvement ideas:
 - Get rid of the LOOP switch, we can do it in firmware, re-label button as "TEST"
@@ -111,7 +152,8 @@ Hardware improvement ideas:
 
 Software improvement ideas:
 - Programming protocol: play track X, then stop. Use to preview tracks from UI using onboard speaker.
-- Audio processing: remove silence at the start and end
+- Audio processing: remove silence at the start and end (purely at uploader side)
+- On-board LED: in upload mode, flash a nice pattern (slow/fast blink?)
 
 Revision 2
 ----------
@@ -134,5 +176,6 @@ Changes:
 - Had to introduce first 0402 part (it's R2, TEST_SW pull-up)
 - Made sure all headers and mounting holes are aligned on 0.100" grid, PCB is is on 0.050" grid
 - Increased speaker pin hole diameter (2/1mm -> 2.1/1.1mm)
-- TODO Decreased gain, to increase useful volume control range: R4 47K -> 20K
-- TODO adjust feedback circuit just in case: add feedback cap
+- TODO Adjust feedback circuit: add 1nF cap in feedback circuit, parallel to R4
+- TODO increase filter cap C6: 0.1uF -> 1.1uF
+- TODO fix part number for R5, so it's actually 20K
