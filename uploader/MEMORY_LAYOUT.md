@@ -22,7 +22,7 @@ New partitioning schema
   it is a list of records. High bits of first byte of record determine the type.
 - Record:
   - **TRACK** - Define a track, 6 bytes
-     - (1 byte) `0b1000_00xx` - flags, "xx" is encoding type (0 = invalid, 1=RAW8U, 2=ADPCM)
+     - (1 byte) `0b1000_00xx` - flags, "xx" is compression type (0 = invalid, 1=RAW8U, 2=ADPCM)
      - (3 bytes) `L2 L1 L0`   - 24-bit track length, in bytes (16MB size limit)
      - (2 bytes) `S1 S0`      - 16-bit track start offset, in units of 256 bytes (never zero)
   - **TRIGGER** - Attach a trigger to the last defined track, 1 byte

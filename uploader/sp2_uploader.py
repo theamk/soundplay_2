@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 
 # Skip __pycache__ dir, our files are small
 sys.dont_write_bytecode = True
@@ -53,6 +54,12 @@ class Uploader:
 
         if raw_file:
             assert not serial_port, 'Only one of serial_port and raw_file can be used'
+            if self._raw_file == '/dev/null':
+                # Special-case /dev/null: this name means user wants to start from fresh file and discard
+                # all output afterwards. We cannot use /dev/null directly, as this will break content
+                # verification, but we can redirect to temporary file that will get deleted on exit.
+                self._tempfile = tempfile.NamedTemporaryFile(prefix='sp2_audio_null_')
+                self._raw_file = self._tempfile.name
         else:
             self._conn = BoardConnection(port=serial_port)
             self._conn.enter_loader()
@@ -89,9 +96,9 @@ class Uploader:
         if self.need_update:
             self.logger.info(f'| Pending changes found (to send: {self.need_update_tracks})')
         self.logger.info(f'| Summary: {self.memory.summary}')
-        for track in self.memory.tracks:
-            change_flag = " [TO-SEND]" if track.num in self.need_update_tracks else ""
-            self.logger.info(f'| Track {track}{change_flag}')
+        for track_index, track in enumerate(self.memory.tracks):
+            change_flag = " [TO-SEND]" if track_index in self.need_update_tracks else ""
+            self.logger.info(f'| Track {track_index}: {track}{change_flag}')
             self.logger.debug(f'  {track!a}')
         for s in self.memory.warnings:
             self.logger.info(f'| Warning: {s}')
@@ -118,11 +125,8 @@ class Uploader:
             self.logger.info('Nothing to do')
             return
         os.makedirs(dest_dir, exist_ok=True)
-        for track in self.memory.tracks:
-            outname = os.path.join(dest_dir, f'{track.num}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
-            # If we had flags, put them into filename too
-            if track.flags:
-                outname += f'.f0x{track.flags:X}'
+        for track_index, track in enumerate(self.memory.tracks):
+            outname = os.path.join(dest_dir, f'{track_index}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
             outname += '.' + track.compression.name.lower()
 
             if self._conn:
@@ -174,22 +178,15 @@ class Uploader:
 
         Does not write anything until apply_changes() is called.
         """
-        self.memory, new_track = self.memory.with_track(af)
+        new_track = self.memory.append_track(af)
         self.logger.info(f'Appended new track: {new_track}')
         # Mark thread as "need to upload"
         self.need_update = True
-        self.need_update_tracks.append(new_track.num)
+        self.need_update_tracks.append(len(self.memory.tracks) - 1)
 
-    def set_flags(self, track_num: int, flags: int) -> None:
-        self.memory, modified = self.memory.with_track_flags(track_num, flags)
-        if modified:
-            self.logger.info(f'Flags for track {track_num} updated to 0x{flags:X}')
-            self.need_update = True
-        else:
-            self.logger.info(f'Flags for track {track_num} were already 0x{flags:X}')
-
-    def _send_block(self, data: bytes, offset: int, *, verify: bool = False) -> None:
+    def _send_block(self, data: bytes, offset: int, *, label: str, verify: bool = False) -> None:
         if self._conn:
+            self.logger.info(f'Writing {label}')
             end = offset + len(data)
             assert self._conn.props
             eeprom_size = self._conn.props.eeprom_size_kb * 1024
@@ -200,7 +197,7 @@ class Uploader:
             self._conn.upload(data=data, offset=offset, verify=verify)
         else:
             assert self._raw_file
-            self.logger.info(f'Writing {len(data)} bytes to {self._raw_file!a}')
+            self.logger.info(f'Writing {label}: {len(data)} bytes to {self._raw_file!a}')
             # Create file if needed (and close it - according to docs, 'a' can ignore seek "on some Unix systems")
             open(self._raw_file, 'ab').close()  # pylint: disable=consider-using-with
 
@@ -214,13 +211,11 @@ class Uploader:
             self.logger.info('No changes to apply')
             return
 
-        for num in self.need_update_tracks:
-            self.logger.info(f'Writing track {num}')
-            data, offset = self.memory.render_track(num)
-            self._send_block(data, offset=offset, verify=verify)
+        for track_index in self.need_update_tracks:
+            data, offset = self.memory.render_track(track_index)
+            self._send_block(data, offset=offset, label=f'track {track_index}', verify=verify)
 
-        self.logger.info('Writing header')
-        self._send_block(self.memory.render_header(), offset=0, verify=verify)
+        self._send_block(self.memory.render_header(), offset=0, label='header', verify=verify)
 
         self.need_update = False
         self.fetch_state()
@@ -261,9 +256,6 @@ def main() -> None:
         '-c', '--verify', action='store_true',
         help='After upload/download/erase, verify flash crc32')
     extrasgroup.add_argument(
-        '-f', '--flags', action='append', metavar='TRACK=0xNUM',
-        help='Modify track flags (may be specified multiple times)')
-    extrasgroup.add_argument(
         '-r', '--resume', '--play', action='store_true',
         help='Quit loader after operation done, start playing sounds')
 
@@ -288,14 +280,6 @@ def main() -> None:
     # Parse all inputs before connecting
     inputs_af = [sp2_audio.read_one_file(name) for name in args.name]
 
-    flag_steps: list[tuple[int, int]] = []
-    for arg in (args.flags or []):
-        try:
-            key, val = arg.split(':', 1)
-            flag_steps.append((int(key), int(val, 0)))
-        except ValueError:
-            parser.error(f'Could not parse --flags value {arg!a}')
-
     # Open port (or read file)
     uploader = Uploader(serial_port=args.serial_port, raw_file=args.file)
 
@@ -312,8 +296,6 @@ def main() -> None:
 
     for af in inputs_af:
         uploader.append_file(af)
-    for num, flag in flag_steps:
-        uploader.set_flags(num, flag)
     if inputs_af:
         uploader.show_state()
 
