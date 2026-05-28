@@ -3669,6 +3669,16 @@
 		)
 		(uuid "0f346316-c5ca-49e4-9465-2c98eb23f3ab")
 	)
+	(text "Feedback: 1nF/47K \n- 3386 Hz cut-off"
+		(exclude_from_sim no)
+		(at 172.72 167.64 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "4d299a51-27c9-4db7-84c9-a77a32cbaa9b")
+	)
 	(text "low pass\ncutoff=4.8kHz"
 		(exclude_from_sim no)
 		(at 123.444 150.622 0)
@@ -3689,7 +3699,7 @@
 		)
 		(uuid "828514c6-df5e-40fd-835e-cd4ce4317622")
 	)
-	(text "High pass\ncutoff=79.6Hz"
+	(text "High pass\ncutoff=7.96Hz"
 		(exclude_from_sim no)
 		(at 163.322 150.876 0)
 		(effects
@@ -6506,7 +6516,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "RED"
+		(property "Value" "YELLOW"
 			(at 50.8 98.1074 90)
 			(effects
 				(font
@@ -6541,7 +6551,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C84256"
+		(property "LCSC" "C34499"
 			(at 46.99 95.25 0)
 			(effects
 				(font
@@ -8199,7 +8209,7 @@
 		(exclude_from_sim no)
 		(in_bom yes)
 		(on_board yes)
-		(dnp yes)
+		(dnp no)
 		(uuid "94fd2a63-a409-4117-90d5-586de53408db")
 		(property "Reference" "C8"
 			(at 165.608 157.226 0)
@@ -8210,7 +8220,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "0.1uF"
+		(property "Value" "1nF"
 			(at 163.83 159.766 0)
 			(effects
 				(font
@@ -8246,7 +8256,7 @@
 				(hide yes)
 			)
 		)
-		(property "LCSC" "C28233"
+		(property "LCSC" "C1791"
 			(at 179.07 158.75 0)
 			(effects
 				(font
@@ -9436,7 +9446,7 @@
 				(hide yes)
 			)
 		)
-		(property "LCSC" "C17521"
+		(property "LCSC" "C4328"
 			(at 170.18 138.43 0)
 			(effects
 				(font
@@ -9721,7 +9731,7 @@
 				)
 			)
 		)
-		(property "Value" "0.1uF"
+		(property "Value" "1.0uF"
 			(at 160.02 139.7 90)
 			(effects
 				(font
@@ -9756,7 +9766,7 @@
 				(hide yes)
 			)
 		)
-		(property "LCSC" "C28233"
+		(property "LCSC" "C1712"
 			(at 160.02 137.16 0)
 			(effects
 				(font

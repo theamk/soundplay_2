@@ -29,7 +29,7 @@ A problem:
 - Estimated price for 30x: 15/30 + (3.10 + 6.43)/5 = $2.40 ea (+ speaker)
 
 Testing notes:
-- Power consumtion is good
+- Power consumption is good
   - Can get up to 2.8uA in sleep mode, years on AAA batteries
 
 - Part selection has some bugs, but fixable
@@ -176,6 +176,9 @@ Changes:
 - Had to introduce first 0402 part (it's R2, TEST_SW pull-up)
 - Made sure all headers and mounting holes are aligned on 0.100" grid, PCB is is on 0.050" grid
 - Increased speaker pin hole diameter (2/1mm -> 2.1/1.1mm)
-- TODO Adjust feedback circuit: add 1nF cap in feedback circuit, parallel to R4
-- TODO increase filter cap C6: 0.1uF -> 1.1uF
-- TODO fix part number for R5, so it's actually 20K
+- Adjusted feedback circuit: added C8, 1nF cap in feedback circuit, parallel to R4
+- Increase filter cap C6: 0.1uF -> 1.0uF, new high-pass cutoff is 7.96Hz
+- Fixed part number for R5, so it's actually 20K and not 2.2ohm(!)
+- Changed main LED to yellow (as red was boring, and green is used for output)
+- TODO - maybe add hole pattern for BC3AAAPC/Keystone 2479 3xAAA battery holder
+    (~12mm pin spacing, 0.85mm pin, (-) closer to center, (+) on the bottom side)
