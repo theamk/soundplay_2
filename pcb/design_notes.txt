@@ -24,7 +24,7 @@ design: sample storage
     P24C512B-SSH-MIR 512Kbit I2C SOP-8    ($0.17)
     BR24G1MFJ-5AE2 1Mbit I2C SOIC-8       ($0.28, $0.30 @ 2026-05)
     ZD24C1MA-SSGMB 1Mbit I2C SOP-8-150mil ($0.34)
-    M24M02-DRMN6TP 2Mbit I2C SOIC-8       ($1.12, $0.84 @2 026-05)
+    M24M02-DRMN6TP 2Mbit I2C SOIC-8       ($1.12, $0.84 @ 2026-05)
       (this is expensive, it's cheaper to use multiple 1Mbit chips, up to 4)
     this is from "I2C EEPROM" category;
        "SPI EEPROM" is more expensive at small size ($0.58/mbit)

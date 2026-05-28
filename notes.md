@@ -28,7 +28,7 @@ A problem:
 - Final price: $31.74 (+$3.30 shipping, +$1.87 tax, -$9.00 SMT coupon)
 - Estimated price for 30x: 15/30 + (3.10 + 6.43)/5 = $2.40 ea (+ speaker)
 
-Testing notes:
+## Testing notes:
 - Power consumption is good
   - Can get up to 2.8uA in sleep mode, years on AAA batteries
 
@@ -159,7 +159,7 @@ Revision 2
 ----------
 Major change with new focus - general "sound FX" device
 
-Changes:
+## Changes:
 - Changed STC8H1K17T-33I-TSSOP20 (C20416479, $0.218)
   to STC8H1K17-36I-TSSOP20 (C915675, $0.30 @ 50x+). Not sure why those are more
   expensive, but they have much higher stock. I've also pre-ordered 50x to get lower price.
@@ -180,5 +180,12 @@ Changes:
 - Increase filter cap C6: 0.1uF -> 1.0uF, new high-pass cutoff is 7.96Hz
 - Fixed part number for R5, so it's actually 20K and not 2.2ohm(!)
 - Changed main LED to yellow (as red was boring, and green is used for output)
-- TODO - maybe add hole pattern for BC3AAAPC/Keystone 2479 3xAAA battery holder
-    (~12mm pin spacing, 0.85mm pin, (-) closer to center, (+) on the bottom side)
+- Added another GND testpoint to match hole pattern for BC3AAAPC/Keystone 2479 3xAAA battery holder
+  (~12mm/0.500 pin spacing, 0.85mm pin, (-) closer to center, (+) on the bottom side)
+
+## Order notes 2026-05-25:
+- ordered 5x, prototype
+- $31.91 total (green, lead-free)
+  - $3.10 PCB, $28.81 assembly: $12.16 extended part fee (4x), $5.43 parts
+- Final price (TODO): $31.74 (+$3.30 shipping, +$1.87 tax, -$9.00 SMT coupon)
+- Estimated price for 30x (TODO): 15/30 + (3.10 + 6.43)/5 = $2.40 ea (+ speaker)
