@@ -658,7 +658,7 @@
 				)
 			)
 		)
-		(property "Value" "BR24G1MFJ-5AE2"
+		(property "Value" "M24M02-DRMN6TP"
 			(at 0 3.4 90)
 			(layer "F.Fab")
 			(hide yes)
@@ -694,7 +694,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C6516030"
+		(property "LCSC" "C115042"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -4629,7 +4629,7 @@
 				)
 			)
 		)
-		(property "Value" "BR24G1MFJ-5AE2"
+		(property "Value" "M24M02-DRMN6TP"
 			(at 0 3.4 90)
 			(layer "F.Fab")
 			(hide yes)
@@ -4665,7 +4665,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C6516030"
+		(property "LCSC" "C115042"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")

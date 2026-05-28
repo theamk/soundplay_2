@@ -185,7 +185,8 @@ Major change with new focus - general "sound FX" device
 
 ## Order notes 2026-05-25:
 - ordered 5x, prototype
-- $31.91 total (green, lead-free)
-  - $3.10 PCB, $28.81 assembly: $12.16 extended part fee (4x), $5.43 parts
-- Final price (TODO): $31.74 (+$3.30 shipping, +$1.87 tax, -$9.00 SMT coupon)
-- Estimated price for 30x (TODO): 15/30 + (3.10 + 6.43)/5 = $2.40 ea (+ speaker)
+- $35.20 total (green, lead-free)
+  - $3.10 PCB, $32.10 assembly: $12.16 extended part fee (4x), $8.72 parts
+    (note: $5.43 in parts before EEPROM upgrade)
+- Final price: $31.44 (+$3.30 shipping, +$1.94 tax, -$9.00 SMT coupon)
+- Estimated price for 30x: 12.15/30 + (3.10 + 8.72)/5 = $2.78 ea (+ speaker)

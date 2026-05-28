@@ -3816,6 +3816,16 @@
 		)
 		(uuid "8f424b04-5a49-482f-a249-05414ee3f022")
 	)
+	(text "EEPROM models\n1 Mbit: BR24G1MFJ-5AE2 (LCSC C6516030)\n2 Mbit: M24M02-DRMN6TP (LCSC C115042)"
+		(exclude_from_sim no)
+		(at 42.164 140.462 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "f72d1ef6-34f0-41dd-a594-4bf41d67a574")
+	)
 	(junction
 		(at 64.77 134.62)
 		(diameter 0)
@@ -7044,7 +7054,7 @@
 				)
 			)
 		)
-		(property "Value" "BR24G1MFJ-5AE2"
+		(property "Value" "M24M02-DRMN6TP"
 			(at 46.228 129.54 90)
 			(effects
 				(font
@@ -7079,7 +7089,7 @@
 				(hide yes)
 			)
 		)
-		(property "LCSC" "C6516030"
+		(property "LCSC" "C115042"
 			(at 62.23 124.46 90)
 			(effects
 				(font
@@ -10197,7 +10207,7 @@
 				)
 			)
 		)
-		(property "Value" "BR24G1MFJ-5AE2"
+		(property "Value" "M24M02-DRMN6TP"
 			(at 100.076 120.65 90)
 			(effects
 				(font
@@ -10232,7 +10242,7 @@
 				(hide yes)
 			)
 		)
-		(property "LCSC" "C6516030"
+		(property "LCSC" "C115042"
 			(at 85.09 124.46 90)
 			(effects
 				(font
