@@ -190,3 +190,10 @@ Major change with new focus - general "sound FX" device
     (note: $5.43 in parts before EEPROM upgrade)
 - Final price: $31.44 (+$3.30 shipping, +$1.94 tax, -$9.00 SMT coupon)
 - Estimated price for 30x: 12.15/30 + (3.10 + 8.72)/5 = $2.78 ea (+ speaker)
+
+## Testing notes
+- White LED is boring
+- I hooked AMP-ON to pin 9, which is P5.5 in footprint I have. But STC8H has it as ADC_Vref+
+  Will blue-wire it to pin 20, P1.1
+- Need to rename AUX\_EN -> AUX\_OUT in schematics
+- There is a bit of click when powering up, even when volume pot is low

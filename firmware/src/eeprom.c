@@ -1,10 +1,8 @@
 #include "fw_hal.h"
 #include "common.h"
+#include "hw.h"
 
 /*
-#ifdef DEBUG_OUT
-#include <stdio.h>
-
 // Diagnostic function
 void i2c_scan() {
   printf("I2C scan start\n");
@@ -25,8 +23,12 @@ void i2c_scan() {
   }
   printf("Total found: %d\n", found);
 }
-#endif
 */
+
+// Each address addresses 64KB, they go A0, A2 (128KB), A4 A6 (256KB), A8 AA AC AE (512KB w/expansion)
+uint16_t eeprom_size_kb = 0;
+
+#define EEPROM_ADDR    0xA0
 
 #define I2CERR_NO_ADDR_ACK  0x81
 
@@ -156,9 +158,36 @@ uint8_t MyI2C_Recv(uint8_t nak) {
 
 #endif
 
+// See if we can ACK given device. Returns 0 for success, 1 for error
+static uint8_t MyI2C_Probe(uint8_t addr) {
+  MyI2C_Start();
+  uint8_t err = MyI2C_Send(addr & 0xFE);
+  MyI2C_Stop();
+  return err;
+}
+
+void EEPROM_Probe() {
+  eeprom_size_kb = 0;
+  if (MyI2C_Probe(EEPROM_ADDR - 2) == 0) {
+    DEBUG_PRINTF("EEPROM_Probe: unexpected ACK, stuck bus?\n");
+    return;
+  }
+
+  // TODO: instead of assuming linear address, probe all 8 and keep bitmask of
+  // addresses which respond
+  // bitmask, b0=0xA0, b1=0xA2 etc..; bit set means eeprom is present
+  for (uint8_t addr = EEPROM_ADDR; addr < (EEPROM_ADDR + 16); addr+=2) {
+    if (MyI2C_Probe(addr) != 0) {
+      break;
+    }
+    eeprom_size_kb += 64;
+  }
+}
+
 // return 0 for OK, non-zero for error
 uint8_t EEPROM_read(uint32_t offset, uint8_t* buffer, uint16_t len) {
   // eeproms >64KB appear as multiple I2C devices
+  // TODO: instead of assuming continious address, use bitmask of responding ones.
   uint8_t addr = EEPROM_ADDR + 2 * ((offset >> 16) & 0xff);
   // We used to do: I2C_Read16BitAddr(addr, offset & 0xffff, buffer, len);
   // but this does not return ACK info, so we switched to custom impl

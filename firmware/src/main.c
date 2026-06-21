@@ -15,31 +15,9 @@
 // Based on Apache2-licensed sample code:
 // Copyright 2021 IOsetting <iosetting(at)outlook.com>
 
-/*
-Soundplay2 board
-
-pinout:
-  P1.0 audio out
-  P1.2 red LED (to GND)
-  P1.3 EEPROM WP    (BR24G1MF)
-  P1.4 EEPROM SDA
-  P1.5 EEPROM SCL
-
-  P3.0 PROG RxD
-  P3.1 PROG TxD
-  P3.2 AUX A
-  P3.3 SETUP button (to GND)
-  P3.5 SWITCH (LOOP=GND, ONCE=open)
-  P3.6 AUX B
-  P3.7 AMP_OFF
-*/
-
 #include "fw_hal.h"
 #include "common.h"
-
-#ifdef DEBUG_OUT
-#include <stdio.h>
-#endif
+#include "hw.h"
 
 #include "vox_adpcm.h"
 
@@ -49,61 +27,17 @@ pinout:
 // buffer, shared between voice and serial comms
 __xdata uint8_t buffer[BUFFER_SIZE];
 
-void PWM_Init() {
-    // Set GPIO pins output mode P10 -> PWMA.1P
-    GPIO_P1_SetMode(GPIO_Pin_0, GPIO_Mode_Output_PP);
-    // Turn off PWMA.1 before change its mode
-    PWMA_PWM1_SetPortState(HAL_State_OFF);
-    PWMA_PWM1N_SetPortState(HAL_State_OFF);
-    // Set PWMA.1 port direction output
-    PWMA_PWM1_SetPortDirection(PWMB_PortDirOut);
-    // Set PWMA.1 output low voltage when counter is less than target value
-    PWMA_PWM1_ConfigOutputMode(PWM_OutputMode_PWM_HighIfLess);
-    // Enable comparison value preload to make duty cycle changing smooth
-    PWMA_PWM1_SetComparePreload(HAL_State_ON);
-    // Turn on PWMA.1
-    PWMA_PWM1_SetPortState(HAL_State_ON);
+// in hw.c
+void PWM_Init();
+void Timer0_Init();
+void GPIO_Init();
 
-    // Set PWM frequency to 16kHz, Fpwm = SYSCLK / (PWMx_PSCR + 1) / (PWMx_ARR + 1)
-    // You will hear obvious noise if PWM frequency is less than 12kHz
-    PWMA_SetPrescaler(0);
-    // PWM width = Period + 1 (side alignment), or AutoReloadPeriod * 2 (center alignment)
-#ifdef RATE_2X
-    PWMA_SetPeriod(0x7F);   // 7 bit, 128KHz
-#else
-    PWMA_SetPeriod(0xFF);   // 8 bit, 64KHz
-#endif
-    // Counter direction, down:from [PWMA_ARRH,PWMA_ARRL] to 0
-    PWMA_SetCounterDirection(PWM_CounterDirection_Down);
-    // Enable preload on reload-period
-    PWMA_SetAutoReloadPreload(HAL_State_ON);
-    // Enable output on PWMA.1P
-    PWMA_SetPinOutputState(PWM_Pin_1, HAL_State_ON);
-    // Set PWMA.1 alternative ports to P1.0 and P1.1
-    PWMA_PWM1_SetPort(PWMA_PWM1_AlterPort_P10_P11);
-    // Enable overall output
-    PWMA_SetOverallState(HAL_State_ON);
-    // Start counter
-    PWMA_SetCounterState(HAL_State_ON);
-}
-
-void Timer0_Init() {
-    TIM_Timer0_Config(HAL_State_ON, TIM_TimerMode_16BitAuto, 8000);
-    EXTI_Timer0_SetIntState(HAL_State_ON);
-    EXTI_Timer0_SetIntPriority(EXTI_IntPriority_High);
-    EXTI_Global_SetIntState(HAL_State_ON);
-    TIM_Timer0_SetRunState(HAL_State_ON);
-}
-
-// Button.input interrupts
-volatile uint8_t aux_a_changed = 0;
-INTERRUPT(Int0_Routine, EXTI_VectInt0) { aux_a_changed = 1; }
-
-volatile uint8_t setup_pressed = 0;
-INTERRUPT(Int1_Routine, EXTI_VectInt1) { setup_pressed = 1; }
-
-volatile uint8_t aux_b_changed = 0;
-INTERRUPT(Int2_Routine, EXTI_VectInt2) { aux_b_changed = 1; }
+// Must declare all interrupts in main file
+INTERRUPT(Int0_Routine, EXTI_VectInt0);
+INTERRUPT(Int1_Routine, EXTI_VectInt1);
+INTERRUPT(Int2_Routine, EXTI_VectInt2);
+INTERRUPT(Int3_Routine, EXTI_VectInt3);
+INTERRUPT(Int4_Routine, EXTI_VectInt4);
 
 __data uint8_t dc8 = 0;
 
@@ -193,23 +127,18 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
   }
 }
 
-void GPIO_Init() {
-  LED = 1; // blink on boot
-  LED_INIT(); // LED
-
-  AMP_OFF = 1; // turn off amp
-  AMP_OFF_INIT();
-
-  LOOP_SWITCH_INIT();
-  SETUP_BTN_INIT();
-  AUX_INIT();
-
-  // SETUP_BTN is P33, a.k.a INT1. Enable interrupt
-  EXTI_Int1_SetTrigByFall;  EXTI_Int1_SetIntState(1);
-  // AUX_A is P32, a.k.a INT0. Enable it too
-  EXTI_Int0_SetTrigByFall;  EXTI_Int0_SetIntState(1);
-  // AUX_B is P36, a.k.a INT2. This one only supports falling edge.
-  EXTI_Int2_SetIntState(1);
+void maybe_reload_buffers() {
+  // Reload buffers
+  if (buff1_empty) {
+    EEPROM_read(track_read_pos, &buffer[0], (BUFFER_SIZE >> 1));
+    buff1_empty = 0;
+    track_read_pos += (BUFFER_SIZE >> 1);
+  }
+  if (buff2_empty) {
+    EEPROM_read(track_read_pos, &buffer[(BUFFER_SIZE >> 1)], (BUFFER_SIZE >> 1));
+    buff2_empty = 0;
+    track_read_pos += (BUFFER_SIZE >> 1);
+  }
 }
 
 
@@ -270,12 +199,12 @@ void select_track() {
   buff2_empty = 1;
   buff_total_samples_b1 = (track_size & 0xff);
   buff_total_samples_b23 = (track_size >> 8) & 0xffff;
-
   vox_adpcm_init();
 
   DEBUG_PRINTF("Selected track %d from %lld to %lld\n", track_num, track_read_pos, track_end);
 
   AMP_OFF = 0;  // enable amp
+  maybe_reload_buffers(); // pre-read buffers while amp is warming up
   buff_enabled = 1;
   stat_timer = STAT_INTERVAL;
 }
@@ -288,6 +217,14 @@ void main(void)
 
   UART1_Init();
   EEPROM_Init();
+  EEPROM_Probe();
+  if (eeprom_size_kb == 0) {
+    while (1) {
+      UART1_TxString("[EEPROM INIT FAILED, NONE FOUND]\n");
+      // TODO blink LED too somehow
+      SYS_Delay(1000);
+    }
+  }
 
   MaybeCheckUpload();
 
@@ -300,17 +237,7 @@ void main(void)
   LED = 1;
 
   while (1) {
-    // Reload buffers
-    if (buff1_empty) {
-      EEPROM_read(track_read_pos, &buffer[0], (BUFFER_SIZE >> 1));
-      buff1_empty = 0;
-      track_read_pos += (BUFFER_SIZE >> 1);
-    }
-    if (buff2_empty) {
-      EEPROM_read(track_read_pos, &buffer[(BUFFER_SIZE >> 1)], (BUFFER_SIZE >> 1));
-      buff2_empty = 0;
-      track_read_pos += (BUFFER_SIZE >> 1);
-    }
+    maybe_reload_buffers();
 
     if (stat_timer == 0) {
       stat_timer = STAT_INTERVAL;
@@ -324,36 +251,32 @@ void main(void)
 
     if (!buff_enabled) {
       LED = 0;
-      if (LOOP_SWITCH) {
+      if (1) { //LOOP_SWITCH) {
         UART1_TxString("Playback done, sleeping\n");
         EEPROM_Shutdown();
+        AUX_nOUT = 1;
         PWMA_PWM1_SetCaptureCompareValue(0);
         SYS_Delay(10); // pass few PWM cycles
 
         // Clear any pending change flags
-        aux_a_changed = 0;
-        setup_pressed = 0;
-        aux_b_changed = 0;
+        trig_event = 0;
+        test_event = 0;
 
         while (1) {
-          DEBUG_PRINTF("Sleep LOOPSW=%d SETUP=%d(%d) AUXA=%d(%d) AUXB=%d(%d)\n",
-                       LOOP_SWITCH, SETUP_BTN, setup_pressed, AUXA_PIN, aux_a_changed, AUXB_PIN, aux_b_changed);
-#ifdef INPUT_LEVEL_TRIGGERED
-          // level-triggered
-          if (!SETUP_BTN) { break; } // SETUP pressed
-          if (!AUXA_PIN || !AUXB_PIN) {
-            // AUX_A/AUX_B went down
-            track_num = ((!AUXA_PIN) ? 1 : 0) | ((!AUXB_PIN) ? 2 : 0);
-            break;
-          }
-#else
+          SYS_Delay(5); // If multiple inputs changed, give signal time to propagate
+          uint8_t trig_inputs = get_trigger_input();
+          DEBUG_PRINTF("Sleep TEST=%d(%d) TRIG=0x%X(%X)\n",
+                       TEST_BTN, test_event, trig_inputs, trig_event);
           // edge-triggered
-          if (aux_a_changed || aux_b_changed || setup_pressed) {
-            SYS_Delay(5); // If both changed, give signal time to propagate
-            track_num = (aux_a_changed ? 1 : 0) | (aux_b_changed ? 2 : 0);
+          if (trig_event || test_event) {
+            track_num = (trig_event & (1<<0)) ? 1 :
+              (trig_event & (1<<1)) ? 2 :
+              (trig_event & (1<<2)) ? 3 :
+              (trig_event & (1<<3)) ? 4 :
+              0; // must be test_event
+            AUX_nOUT = 0;
             break;
           }
-#endif
 
           PCON = 0x02; // got to sleep mode
         }

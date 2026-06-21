@@ -15,6 +15,7 @@
 #include "fw_hal.h"
 
 #include "common.h"
+#include <hw.h>
 
 #ifdef DEBUG_OUT
 #include <stdio.h>
@@ -151,12 +152,31 @@ static void send_response(uint8_t err, uint16_t val) {
   UART1_TxChar(crc16 >> 8);
 }
 
+// Re-implement to save program space
+static void send_ascii_uint(uint16_t val) {
+  uint8_t started = 0;
+  for (uint16_t step = 10000; step >= 1; step /= 10) {
+    if ((val < step) && (!started)) {
+      continue;
+    }
+    started = 1;
+    uint8_t digit = (val / step);
+    val -= digit * step;
+    UART1_TxChar('0' + digit);
+  }
+  if (!started) { // zero
+    UART1_TxChar('0');
+  }
+}
+
 #define STR_HELPER(x) #x
 #define STR(x) STR_HELPER(x)
 
 void MaybeCheckUpload() {
   UART1_TxString("\n\n[[theamk-soundplay2-ready"
-                 " eeprom_size_kb=" STR(EEPROM_SIZE_KB) " eeprom_page=" STR(EEPROM_PAGE)
+                 " eeprom_size_kb=");
+  send_ascii_uint(eeprom_size_kb);
+  UART1_TxString(" eeprom_page=" STR(EEPROM_PAGE)
 #ifdef RATE_2X
                  " pwm=128"
 #endif
