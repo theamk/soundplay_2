@@ -1,0 +1,33 @@
+Waiting for MCU: done
+Target model:
+  Name: STC8H1K17
+  Magic: F737
+  Code flash: 17.0 KB
+  EEPROM flash: 0.0 KB
+Target frequency: 16.370 MHz
+Target BSL version: 7.3.13U
+Target wakeup frequency: 35.375 KHz
+Target ref. voltage: 1193 mV
+Target mfg. date: 2025-04-15
+Target options:
+  reset_pin_enabled=False
+  clock_gain=high
+  watchdog_por_enabled=False
+  watchdog_stop_idle=True
+  watchdog_prescale=64
+  low_voltage_reset=False
+  low_voltage_threshold=2
+  eeprom_erase_enabled=True
+  bsl_pindetect_enabled=False
+  por_reset_delay=long
+  rstout_por_state=high
+  uart1_remap=False
+  uart2_passthrough=True
+  uart2_pin_mode=push-pull
+  epwm_open_drain=True
+  program_eeprom_split=16896
+Loading flash: 12014 bytes (Intel HEX)
+Target frequency: Target 16.384 MHz
+Adjusted frequency: 16.378 MHz(-0.039%)
+Switching to 115200 baud: done
+Erasing flash: done
