@@ -5,7 +5,7 @@
 // trigger inputs, bits 0..3 are A..D down, 4,5 are A, B up
 extern volatile uint8_t trig_event;
 extern volatile uint8_t test_event;
-// current value of trigger inputs, bit0=A, bit3=D
+// current value of trigger inputs, bit0=A, bit3=D, etc.. Inverted, so default is 0.
 uint8_t get_trigger_input();
 
 #if defined(PCB_REV1) || defined(PCB_REV1_K17T)

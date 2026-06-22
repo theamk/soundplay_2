@@ -25,8 +25,8 @@ inline static void _Interrupt_Init()_ {
 
 uint8_t get_trigger_input() {
   return
-    (TRIG_A ? (1 << 0) : 0) |
-    (TRIG_B ? (1 << 1) : 0);
+    (TRIG_A ? 0 : (1 << 0)) |
+    (TRIG_B ? 0 : (1 << 1));
 }
 
 
@@ -54,10 +54,10 @@ inline static void _Interrupt_Init() {
 
 uint8_t get_trigger_input() {
   return
-    (TRIG_A ? (1 << 0) : 0) |
-    (TRIG_B ? (1 << 1) : 0) |
-    (TRIG_C ? (1 << 2) : 0) |
-    (TRIG_D ? (1 << 3) : 0);
+    (TRIG_A ? 0 : (1 << 0)) |
+    (TRIG_B ? 0 : (1 << 1)) |
+    (TRIG_C ? 0 : (1 << 2)) |
+    (TRIG_D ? 0 : (1 << 3));
 }
 
 #else

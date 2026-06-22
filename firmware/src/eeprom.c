@@ -168,7 +168,7 @@ static uint8_t MyI2C_Probe(uint8_t addr) {
 
 void EEPROM_Probe() {
   eeprom_size_kb = 0;
-  if (MyI2C_Probe(EEPROM_ADDR - 2) == 0) {
+  if (MyI2C_Probe((uint8_t)EEPROM_ADDR - (uint8_t)2) == 0) {
     DEBUG_PRINTF("EEPROM_Probe: unexpected ACK, stuck bus?\n");
     return;
   }

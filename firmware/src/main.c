@@ -203,10 +203,11 @@ void select_track() {
 
   DEBUG_PRINTF("Selected track %d from %lld to %lld\n", track_num, track_read_pos, track_end);
 
-  AMP_OFF = 0;  // enable amp
   maybe_reload_buffers(); // pre-read buffers while amp is warming up
-  buff_enabled = 1;
+  buff_enabled = 1; // start sending data
   stat_timer = STAT_INTERVAL;
+  SYS_Delay(1); // Wait for first few samples
+  AMP_OFF = 0;  // enable amp
 }
 
 void main(void)
