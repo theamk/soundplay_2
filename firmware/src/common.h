@@ -7,8 +7,8 @@ void UART1_Init();
 // Call once on boot.
 void MaybeCheckUpload();
 
-// Major software version
-#define MAJOR_VERSION   "1"
+// Major software version, each increment means incompatible EEPROM format and/or serial protocol
+#define MAJOR_VERSION   "2"
 
 // **** eeprom.c ****
 

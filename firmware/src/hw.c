@@ -3,12 +3,11 @@
 #include "hw.h"
 
 volatile uint8_t trig_event = 0;
-volatile uint8_t test_event = 0;
 
 #if defined(PCB_REV1) || defined(PCB_REV1_K17T)
 
 INTERRUPT(Int0_Routine, EXTI_VectInt0) { trig_event |= (1<<0); }
-INTERRUPT(Int1_Routine, EXTI_VectInt1) { test_event = 1; }
+INTERRUPT(Int1_Routine, EXTI_VectInt1) { trig_event |= (1<<6); }
 INTERRUPT(Int2_Routine, EXTI_VectInt2) { trig_event |= (1<<1); }
 // No support for pin A/B
 INTERRUPT(Int3_Routine, EXTI_VectInt3) {}
@@ -39,7 +38,7 @@ INTERRUPT(Int0_Routine, EXTI_VectInt0) {
 INTERRUPT(Int1_Routine, EXTI_VectInt1) {
   if (P33) { trig_event |= (1<<5); } else { trig_event |= (1<<1); }
 }
-INTERRUPT(Int2_Routine, EXTI_VectInt2) { test_event = 1; }
+INTERRUPT(Int2_Routine, EXTI_VectInt2) { trig_event |= (1<<6); }
 INTERRUPT(Int3_Routine, EXTI_VectInt3) { trig_event |= (1<<2); }
 INTERRUPT(Int4_Routine, EXTI_VectInt4) { trig_event |= (1<<3); }
 

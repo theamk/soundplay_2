@@ -1,11 +1,9 @@
 #ifndef __HW_H__
 #define __HW_H__
 
-// Button.input interrupts
-// trigger inputs, bits 0..3 are A..D down, 4,5 are A, B up
+// Trigger inputs, bits 0..3 are A..D down, 4,5 are A, B up, 6 is TEST button down
 extern volatile uint8_t trig_event;
-extern volatile uint8_t test_event;
-// current value of trigger inputs, bit0=A, bit3=D, etc.. Inverted, so default is 0.
+// Current value of trigger inputs, bit0=A, bit3=D, etc.. Inverted, so default is 0.
 uint8_t get_trigger_input();
 
 void aux_enable(uint8_t enable);
@@ -124,5 +122,8 @@ void aux_enable(uint8_t enable);
 
 // Audio out is P10
 
+void PWM_Init();
+void Timer0_Init();
+void GPIO_Init();
 
 #endif
