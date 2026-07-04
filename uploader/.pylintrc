@@ -14,4 +14,4 @@ disable =
    use-dict-literal, broad-exception-raised, logging-not-lazy,
    consider-using-f-string, too-many-branches, too-many-statements,
    too-many-arguments, too-many-function-args, too-many-locals, duplicate-code,
-   wrong-import-position
+   wrong-import-position, consider-using-enumerate

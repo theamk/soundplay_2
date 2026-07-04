@@ -35,7 +35,7 @@ import sys
 sys.dont_write_bytecode = True
 from sp2_connection import BoardConnection, BoardError
 import sp2_audio
-from sp2_memory import HEADER_MAX_LEN, MemoryContents, FileFormatError
+from sp2_memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, Trigger
 
 
 class Uploader:
@@ -67,13 +67,15 @@ class Uploader:
         if self.need_update:
             self.logger.warning('Discarding pending changes due to fetch_state()')
         self.logger.info('Reading headers from device')
+        # Always read full header window (512 bytes) for forward compatibility.
+        header_read_size = HEADER_MAX_LEN
         if self._conn:
-            data = self._conn.download_data_block(size=HEADER_MAX_LEN, offset=0)
+            data = self._conn.download_data_block(size=header_read_size, offset=0)
         else:
             assert self._raw_file
             try:
                 with open(self._raw_file, 'rb') as f:
-                    data = f.read(HEADER_MAX_LEN)
+                    data = f.read(header_read_size)
             except FileNotFoundError:
                 data = b''
 
@@ -89,9 +91,9 @@ class Uploader:
         if self.need_update:
             self.logger.info(f'| Pending changes found (to send: {self.need_update_tracks})')
         self.logger.info(f'| Summary: {self.memory.summary}')
-        for track in self.memory.tracks:
-            change_flag = " [TO-SEND]" if track.num in self.need_update_tracks else ""
-            self.logger.info(f'| Track {track}{change_flag}')
+        for track_num, track in enumerate(self.memory.tracks):
+            change_flag = " [TO-SEND]" if track_num in self.need_update_tracks else ""
+            self.logger.info(f'| Track [{track_num}] {track}{change_flag}')
             self.logger.debug(f'  {track!a}')
         for s in self.memory.warnings:
             self.logger.info(f'| Warning: {s}')
@@ -118,11 +120,8 @@ class Uploader:
             self.logger.info('Nothing to do')
             return
         os.makedirs(dest_dir, exist_ok=True)
-        for track in self.memory.tracks:
-            outname = os.path.join(dest_dir, f'{track.num}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
-            # If we had flags, put them into filename too
-            if track.flags:
-                outname += f'.f0x{track.flags:X}'
+        for track_num, track in enumerate(self.memory.tracks):
+            outname = os.path.join(dest_dir, f'{track_num}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
             outname += '.' + track.compression.name.lower()
 
             if self._conn:
@@ -174,19 +173,20 @@ class Uploader:
 
         Does not write anything until apply_changes() is called.
         """
-        self.memory, new_track = self.memory.with_track(af)
-        self.logger.info(f'Appended new track: {new_track}')
+        self.memory, track_num = self.memory.with_track(af)
+        self.logger.info(f'Appended new track [{track_num}]: {self.memory.tracks[track_num]}')
         # Mark thread as "need to upload"
         self.need_update = True
-        self.need_update_tracks.append(new_track.num)
+        self.need_update_tracks.append(track_num)
 
-    def set_flags(self, track_num: int, flags: int) -> None:
-        self.memory, modified = self.memory.with_track_flags(track_num, flags)
+    def set_triggers(self, track_num: int, triggers: tuple[Trigger, ...]) -> None:
+        self.memory, modified = self.memory.with_track_triggers(track_num, triggers)
         if modified:
-            self.logger.info(f'Flags for track {track_num} updated to 0x{flags:X}')
+            self.logger.info(
+                f'Triggers for track {track_num} updated to: {" ".join(str(t) for t in triggers)}')
             self.need_update = True
         else:
-            self.logger.info(f'Flags for track {track_num} were already 0x{flags:X}')
+            self.logger.info(f'Triggers for track {track_num} were already set')
 
     def _send_block(self, data: bytes, offset: int, *, verify: bool = False) -> None:
         if self._conn:
@@ -228,7 +228,7 @@ class Uploader:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        usage="Upload or change content on the atached soundplay_2 device.\n\n"
+        usage="Upload or change content on the attached soundplay_2 device.\n\n"
         "If filename is specified, will replace/append to the chip ")
 
     parser.add_argument('name', nargs='*',
@@ -261,8 +261,12 @@ def main() -> None:
         '-c', '--verify', action='store_true',
         help='After upload/download/erase, verify flash crc32')
     extrasgroup.add_argument(
-        '-f', '--flags', action='append', metavar='TRACK=0xNUM',
-        help='Modify track flags (may be specified multiple times)')
+           '-t', '--trigger', action='append', metavar='TRACK=EVENT[,FLAGS...] [EVENT[,FLAGS...]]...',
+           help='Set trigger list for a track index. Pass one quoted string per track, for example: '
+               '"0=FALL_A,REPEAT_X2,0x10 0x49". '
+               'EVENT may be a name (FALL_A..FALL_D) or integer; flags are optional and may be names '
+               '(for example REPEAT_X2, REPEAT_X5) and/or integers. '
+               'Multiple --trigger options may be provided.')
     extrasgroup.add_argument(
         '-r', '--resume', '--play', action='store_true',
         help='Quit loader after operation done, start playing sounds')
@@ -288,13 +292,21 @@ def main() -> None:
     # Parse all inputs before connecting
     inputs_af = [sp2_audio.read_one_file(name) for name in args.name]
 
-    flag_steps: list[tuple[int, int]] = []
-    for arg in (args.flags or []):
+    trigger_steps: list[tuple[int, tuple[Trigger, ...]]] = []
+    for arg_string in (args.trigger or []):
+        arg_group = arg_string.split()
+        if not arg_group:
+            parser.error('Could not parse empty --trigger value')
         try:
-            key, val = arg.split(':', 1)
-            flag_steps.append((int(key), int(val, 0)))
-        except ValueError:
-            parser.error(f'Could not parse --flags value {arg!a}')
+            key, first_trigger = arg_group[0].split('=', 1)
+            track_num = int(key, 0)
+            trigger_list = [Trigger.from_string(first_trigger)]
+            trigger_list.extend(Trigger.from_string(v) for v in arg_group[1:])
+            trigger_steps.append((track_num, tuple(trigger_list)))
+        except (ValueError, FileFormatError):
+            parser.error(
+                f'Could not parse --trigger value {arg_group!a}, expected '
+                'TRACK=EVENT[,FLAGS...] [EVENT[,FLAGS...]]...')
 
     # Open port (or read file)
     uploader = Uploader(serial_port=args.serial_port, raw_file=args.file)
@@ -312,8 +324,8 @@ def main() -> None:
 
     for af in inputs_af:
         uploader.append_file(af)
-    for num, flag in flag_steps:
-        uploader.set_flags(num, flag)
+    for num, triggers in trigger_steps:
+        uploader.set_triggers(num, triggers)
     if inputs_af:
         uploader.show_state()
 

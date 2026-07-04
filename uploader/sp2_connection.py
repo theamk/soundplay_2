@@ -241,6 +241,9 @@ class BoardConnection:
             f"EEPROM {props.eeprom_size_kb} KB (page {props.eeprom_page})"
         ] + [f"{k}={v}" for k, v in props.others.items()]))
 
+        if props.proto_version != "2":
+            raise BoardError(f'Unsupported board protocol {props.proto_version} (from {props.sw_version!a}), '
+                             ' please update firmware')
         self.props = props
 
         # Ping, just to make sure commands work.

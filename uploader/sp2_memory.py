@@ -18,73 +18,214 @@ The memory layout table is parsed by code in firmware/src/main.c
 """
 
 from collections.abc import Iterable
-from typing import Optional
+from typing import ClassVar, Optional
 import binascii
 import dataclasses
 import struct
 
 import sp2_audio
 
-HEADER_MAX_LEN = 256
-HEADER_MAGIC = 0xBC325053  # little-endian "SP2\xBC" [0x53, 0x50, 0x32, 0xBC]
-HEADER_FILE_STRUCT = struct.Struct('<HHLL')
-HEADER_TRACK_COUNT = 4
-HEADER_STRUCT = struct.Struct('<I' + str(HEADER_FILE_STRUCT.size*HEADER_TRACK_COUNT) + 's')
+EEPROM_PAGE_SIZE = 256
+HEADER_MIN_LEN = EEPROM_PAGE_SIZE
+HEADER_MAX_LEN = EEPROM_PAGE_SIZE * 2
+HEADER_MAGIC = 0xBD325053  # little-endian "SP2\xBD" [0x53, 0x50, 0x32, 0xBD]
+
+RECORD_TRACK_MIN = 0x30
+RECORD_TRACK_MAX = 0x33
+RECORD_TRIGGER_MIN = 0x40
+RECORD_TRIGGER_MAX = 0x7F
+
+TRACK_COMPRESSION_INVALID = 0
+TRACK_COMPRESSION_RAW8U = sp2_audio.Compression.RAW8U.value
+TRACK_COMPRESSION_ADPCM = 2
 
 
 class FileFormatError(Exception):
     """Exception raised when file format is invalid - it's malformed when reading,
     or we cannot write this if writing"""
 
+
+class HeaderTooLarge(FileFormatError):
+    """Header is too large and would overlap first data track."""
+
+
+def _vle_decode(data: bytes, start: int) -> tuple[int, int]:
+    """Decode a VLE integer from data[start:] and return (value, next_pos)."""
+    val = 0
+    pos = start
+    while True:
+        if pos >= len(data):
+            raise FileFormatError(f'Truncated VLE value at {start}')
+        byte = data[pos]
+        pos += 1
+        val = (val << 7) | (byte & 0x7F)
+        if (byte & 0x80) == 0:
+            return val, pos
+        if pos - start > 8:
+            raise FileFormatError(f'VLE value too long at {start}')
+
+
+def _vle_encode(val: int) -> bytes:
+    """Encode integer as VLE bytes."""
+    if val < 0:
+        raise FileFormatError(f'Cannot VLE-encode negative value {val}')
+    parts = [val & 0x7F]
+    val >>= 7
+    while val:
+        parts.append(val & 0x7F)
+        val >>= 7
+
+    out = bytearray()
+    for idx in range(len(parts) - 1, -1, -1):
+        byte = parts[idx]
+        if idx != 0:
+            byte |= 0x80
+        out.append(byte)
+    return bytes(out)
+
+
+def _track_type_for_compression(compression: sp2_audio.Compression) -> int:
+    if compression == sp2_audio.Compression.RAW8U:
+        return RECORD_TRACK_MIN | TRACK_COMPRESSION_RAW8U
+    raise FileFormatError(f'Unsupported compression for track record: {compression!r}')
+
+
+def _compression_for_track_type(track_type: int) -> sp2_audio.Compression:
+    compression = track_type & 0x03
+    if compression == TRACK_COMPRESSION_RAW8U:
+        return sp2_audio.Compression.RAW8U
+    if compression == TRACK_COMPRESSION_ADPCM:
+        raise FileFormatError('ADPCM track is not supported by uploader yet')
+    if compression == TRACK_COMPRESSION_INVALID:
+        raise FileFormatError('Invalid (empty) compression in track record')
+    raise FileFormatError(f'Unknown compression id in track record: {compression}')
+
+
+def _default_trigger_event(track_num: int) -> int:
+    # Keep default behavior deterministic for newly added tracks.
+    if track_num in range(4):
+        return RECORD_TRIGGER_MIN + track_num  # A/B/C/D low
+    return 0x49 + ((track_num - 4) % 7)       # event 1..7
+
+
+@dataclasses.dataclass(frozen=True)
+class Trigger:
+    """A trigger that starts playback for the track it is attached to."""
+
+    EVENTS: ClassVar[dict[int, str]] = {
+        RECORD_TRIGGER_MIN + 0: 'FALL_A',
+        RECORD_TRIGGER_MIN + 1: 'FALL_B',
+        RECORD_TRIGGER_MIN + 2: 'FALL_C',
+        RECORD_TRIGGER_MIN + 3: 'FALL_D',
+    }
+
+    FLAGS: ClassVar[list[tuple[int, int, str]]] = [
+        (0x06, 0x02, 'REPEAT_X2'),
+        (0x06, 0x04, 'REPEAT_X5'),
+    ]
+
+    event: int
+    flags: int = 0
+
+    def __str__(self) -> str:
+        event_str = self.EVENTS.get(self.event, f'0x{self.event:X}')
+        if self.flags == 0:
+            return event_str
+
+        parts = [event_str]
+        matched_bits = 0
+        for flags_mask, flags_value, short_name in self.FLAGS:
+            if (self.flags & flags_mask) == flags_value:
+                parts.append(short_name)
+                matched_bits |= flags_mask
+
+        unmatched = self.flags & ~matched_bits
+        if unmatched:
+            parts.append(f'0x{unmatched:X}')
+
+        return ','.join(parts)
+
+    @classmethod
+    def from_string(cls, value: str) -> "Trigger":
+        parts = [part.strip() for part in value.strip().split(',') if part.strip()]
+        if not parts:
+            raise FileFormatError(
+                f'Invalid trigger format {value!r}, expected EVENT[,FLAGS1[,FLAGS2...]]')
+
+        event_str = parts[0]
+        flag_parts = parts[1:]
+        event_by_name = {v: k for k, v in cls.EVENTS.items()}
+        flags_by_name = {name: val for _mask, val, name in cls.FLAGS}
+        try:
+            event = event_by_name[event_str] if event_str in event_by_name else int(event_str, 0)
+            flags = 0
+            for flag_part in flag_parts:
+                flags |= flags_by_name[flag_part] if flag_part in flags_by_name else int(flag_part, 0)
+        except ValueError as err:
+            raise FileFormatError(
+                f'Invalid trigger in {value!r}: event/flags must be names or integers') from err
+        return cls(event=event, flags=flags)
+
+    def __post_init__(self) -> None:
+        if not RECORD_TRIGGER_MIN <= self.event <= RECORD_TRIGGER_MAX:
+            raise FileFormatError(
+                f'Invalid trigger event 0x{self.event:X}, expected {RECORD_TRIGGER_MIN:#x}..{RECORD_TRIGGER_MAX:#x}')
+        if self.flags < 0:
+            raise FileFormatError(f'Invalid negative trigger flags: {self.flags}')
+
 @dataclasses.dataclass(frozen=True)
 class MemoryTrackEntry:
     """A single track's entry in header"""
-    # Track number, 0-based
-    num: int
-
     # Header values
-    flags: int  # Includes compression flags, if any
+    track_type: int  # 0x30..0x33, low 2 bits are compression
     start: int  # data start offset, bytes
     size: int   # data size, bytes
 
+    # Triggers are encoded as separate records after track record
+    triggers: tuple[Trigger, ...] = ()
+
     # Name is stored separately
-    name: str
+    name: str = ''
 
     # Pointer to full contents, if available
-    origin: Optional[sp2_audio.AudioFile]
+    origin: Optional[sp2_audio.AudioFile] = None
 
     @property
     def compression(self) -> sp2_audio.Compression:
-        # For now, it's always RAW8U
-        return sp2_audio.Compression.RAW8U
+        return _compression_for_track_type(self.track_type)
 
     def size_with_padding(self) -> int:
         """Return padded size of the track, in bytes"""
-        # Pad data to 256 byte block, and add another 256 bytes just in case
-        return self.size + 256*2 - (self.size % 256)
+        return ((self.size + EEPROM_PAGE_SIZE - 1) // EEPROM_PAGE_SIZE) * EEPROM_PAGE_SIZE
 
     @property
     def duration_s(self) -> float:
         return sp2_audio.calculate_duration_s(self.size, self.compression)
 
     def __str__(self) -> str:
-        # Once we have flags for compression, hide them from here.
-        if self.flags:
-            maybe_flags = f'flags 0x{self.flags:X}, '
-        else:
-            maybe_flags = ''
-        return f"[{self.num}] " + (self.name  or "(name missing)") + \
-            f" ({maybe_flags}{self.compression.name}, {self.duration_s:.2f}s, {self.size / 1024.0:.1f}K)"
+        trig = ', triggers: ' + ', '.join(str(t) for t in self.triggers) if self.triggers else ''
+        return (self.name  or "(name missing)") + \
+            f" ({self.compression.name}, {self.duration_s:.2f}s, {self.size / 1024.0:.1f}K{trig})"
 
     def __post_init__(self) -> None:
+        if not RECORD_TRACK_MIN <= self.track_type <= RECORD_TRACK_MAX:
+            raise FileFormatError(f'Invalid track record type 0x{self.track_type:X}')
+        if self.start < HEADER_MIN_LEN or (self.start % EEPROM_PAGE_SIZE):
+            raise FileFormatError(f'Invalid track start alignment: {self.start}')
+        if self.size < 0:
+            raise FileFormatError(f'Invalid negative size: {self.size}')
+
+        # Validate compression id while constructing object.
+        _ = self.compression
+
         # If origin is set, validate
         if self.origin:
             if len(self.origin.data) != self.size:
                 raise FileFormatError(
-                    f'Invalid size for track {self.num}: {self.size=}, {len(self.origin.data)=}')
+                    f'Invalid track size: {self.size=}, {len(self.origin.data)=}')
             if self.origin.compression != self.compression:
                 raise FileFormatError(
-                    f'Invalid compresion for track {self.num}: {self.compression=}, {self.origin.compression=}')
+                    f'Invalid compresion: {self.compression=}, {self.origin.compression=}')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,87 +243,113 @@ class MemoryContents:
     # One-line, human-readable summary
     summary: str = "Newly created memory area"
 
-    def with_track(self, audio: sp2_audio.AudioFile, flags: int = 0) -> tuple["MemoryContents", MemoryTrackEntry]:
+    @staticmethod
+    def _header_len_from_tracks(tracks: list[MemoryTrackEntry]) -> int:
+        if not tracks:
+            return HEADER_MIN_LEN
+        header_len = min(track.start for track in tracks)
+        if header_len not in (HEADER_MIN_LEN, HEADER_MAX_LEN):
+            raise FileFormatError(
+                f'Invalid header size inferred from tracks: {header_len}, '
+                f'expected {HEADER_MIN_LEN} or {HEADER_MAX_LEN}')
+        return header_len
+
+    def with_track(
+            self,
+            audio: sp2_audio.AudioFile,
+            triggers: Iterable[Trigger] = (),
+            header_size: int = HEADER_MIN_LEN,
+        ) -> tuple["MemoryContents", int]:
         """
         Appends a new track to this object
-        Returns a copy of this object with track appending, plus the TrackEntry itself
+        Returns a copy of this object with track appending and new track index.
+
+        header_size applies only when adding the very first track.
         """
         # Simple allocation algorithm: append to the end
         # If we ever support track deletion, we can replace with something more fancy
-        start = HEADER_MAX_LEN
-        for track in self.tracks:
-            start = max(start, track.start + track.size_with_padding())
-
-        # Assign next unused number
-        for num in range(HEADER_TRACK_COUNT):
-            if not any(track.num == num for track in self.tracks):
-                break
+        if self.tracks:
+            start = HEADER_MIN_LEN
+            for track in self.tracks:
+                start = max(start, track.start + track.size_with_padding())
         else:
-            raise FileFormatError('Too many tracks, cannot add one more')
+            if header_size not in (HEADER_MIN_LEN, HEADER_MAX_LEN):
+                raise FileFormatError(
+                    f'Invalid header_size={header_size}, expected {HEADER_MIN_LEN} or {HEADER_MAX_LEN}')
+            start = header_size
+
+        # New track index is derived from position.
+        track_idx = len(self.tracks)
 
         # If we support multiple compression levels, we should do it here
+        trigger_tuple = tuple(triggers)
+        if not trigger_tuple:
+            trigger_tuple = (Trigger(event=_default_trigger_event(track_idx), flags=0),)
         new_track = MemoryTrackEntry(
-            num=num, flags=flags, start=start, size=len(audio.data), name=audio.name, origin=audio)
+            track_type=_track_type_for_compression(audio.compression),
+            start=start,
+            size=len(audio.data),
+            triggers=trigger_tuple,
+            name=audio.name,
+            origin=audio,
+        )
         tracks = list(self.tracks) + [new_track]
-        # Add new track, discard warnings
-        return MemoryContents.from_tracks(tracks), new_track
 
-    def with_track_flags(self, num: int, new_flags: int) -> tuple["MemoryContents", bool]:
+        # Add new track, discard warnings
+        updated = MemoryContents.from_tracks(tracks)
+        # Validate that new records and titles still fit before first data block.
+        updated.render_header()
+        return updated, track_idx
+
+    def with_track_triggers(self, track_idx: int, new_triggers: Iterable[Trigger]) -> tuple["MemoryContents", bool]:
         """
-        Modify track's flags. Return (new_contents, modified) value, where
+        Modify track's triggers. Return (new_contents, modified) value, where
         modified is a bool.
         Raises if given track does not exist.
         """
         new_tracks = []
         modified = False
-        found = False
-        for track in self.tracks:
-            if track.num != num:
+        trigger_tuple = tuple(new_triggers)
+        for idx, track in enumerate(self.tracks):
+            if idx != track_idx:
                 new_tracks.append(track)
                 continue
-            found = True
-            if track.flags == new_flags:
+            if track.triggers == trigger_tuple:
                 new_tracks.append(track)
             else:
                 modified = True
-                new_tracks.append(dataclasses.replace(track, flags=new_flags))
-        assert found, f'Cannot change flags for track {num} - not found'
+                new_tracks.append(dataclasses.replace(track, triggers=trigger_tuple))
+        assert 0 <= track_idx < len(self.tracks), f'Cannot change triggers for track {track_idx} - not found'
         return MemoryContents.from_tracks(new_tracks), modified
 
     def render_header(self) -> bytes:
         """Generate byte representation of header """
-        assert len(self.tracks) < HEADER_TRACK_COUNT, 'Too many tracks'
+        tracks = list(self.tracks)
+        first_track_start = min((track.start for track in tracks), default=HEADER_MIN_LEN)
 
-        file_headers = [b'\xff' * HEADER_FILE_STRUCT.size] * HEADER_TRACK_COUNT
-        name_block = b''
+        rec = bytearray()
+        for track in tracks:
+            rec += _vle_encode(track.track_type)
+            rec += _vle_encode(track.size)
+            rec += _vle_encode(track.start // EEPROM_PAGE_SIZE)
+            for trigger in track.triggers:
+                rec += _vle_encode(trigger.event)
+                rec += _vle_encode(trigger.flags)
+        rec += b'\xff'
 
-        # Make sure we will never overflow header
-        name_max_len = (HEADER_MAX_LEN - HEADER_STRUCT.size) // len(self.tracks) - 1
+        title_block = b''.join(track.name.encode('utf-8') + b'\x00' for track in tracks)
+        # Checksum covers only non-padded header content before checksum field.
+        header_prefix = struct.pack('<L', HEADER_MAGIC) + bytes(rec) + title_block
+        checksum = binascii.crc32(header_prefix) & 0xFFFFFFFF
+        checksum_block = struct.pack('<L', checksum)
 
-        for track in self.tracks:
-            # File header
-            name_location = len(name_block) + HEADER_STRUCT.size
-            file_headers[track.num] = HEADER_FILE_STRUCT.pack(
-                track.flags, name_location, track.start, track.size)
+        header = header_prefix + checksum_block
+        if len(header) > first_track_start:
+            raise HeaderTooLarge(
+                f'Header too large ({len(header)} bytes), first track starts at {first_track_start}')
 
-            # Truncate filename, and if we truncated utf-8 codepoint, fix this
-            filename_short = track.name.encode('utf-8')[:name_max_len]
-            try:
-                filename_short.decode('utf-8')
-            except UnicodeDecodeError as err:
-                filename_short = filename_short[:err.start]
-            name_block += (filename_short + b'\x00')
-
-        # Pack fixed headers first
-        header = HEADER_STRUCT.pack(HEADER_MAGIC,  b''.join(file_headers))
-        # Next is zero-terminated filenames - ignored by firmware, for uploader too only
-        header += name_block
-
-        if len(header) > HEADER_MAX_LEN:
-            # Names got too long? should not happen with name_max_len...
-            raise Exception(f'Oops, header too long ({len(header)} > {HEADER_MAX_LEN}), this is not supposed to happen')
-        # Pad with 0xff's, so we could only replace header if we wanted to
-        return header.ljust(HEADER_MAX_LEN, b'\xff')
+        header_len = self._header_len_from_tracks(tracks)
+        return header.ljust(header_len, b'\xff')
 
     def render(self) -> bytes:
         """Generate file representation for the whole thing - header + files. This can be written to device directly."""
@@ -199,45 +366,105 @@ class MemoryContents:
         Returns (data, offset) tuple to be written to device.
         If track not found, raises.
         """
-        sel = [t for t in self.tracks if t.num == num]
-        assert sel, f'Cannot render track {num!a} - track not found'
-        track = sel[0]
+        assert 0 <= num < len(self.tracks), f'Cannot render track {num!a} - track not found'
+        track = self.tracks[num]
         assert track.origin, f'Cannot render - origin not found for track {track}'
         return track.origin.data.ljust(track.size_with_padding(), b'\xff'), track.start
 
     @classmethod
     def from_header(cls, data: bytes) -> "MemoryContents":
-        """Parse existing header (or whole file). Only HEADER_MAX_LEN bytes are used"""
+        """Parse existing header (or whole file)."""
 
-        if data[:HEADER_MAX_LEN].rstrip(b'\xff') == b'':
+        # Parse only header area for forward compatibility.
+        data = data[:HEADER_MAX_LEN]
+
+        if data[:HEADER_MIN_LEN].rstrip(b'\xff') == b'':
             return MemoryContents(summary='Empty device')
-        magic, files_data = HEADER_STRUCT.unpack_from(data)
+        if len(data) < 4:
+            return MemoryContents(summary='Malformed data', warnings=('Header is too short',))
+
+        magic = struct.unpack_from('<L', data, 0)[0]
         if magic != HEADER_MAGIC:
             return MemoryContents(
                 summary='Malformed data',
                 warnings=(f'Invalid data, magic does not match (0x{magic:08X})',
                           'Raw data: ' + binascii.b2a_hex(data[:32], sep=':').decode()))
 
-        tracks = []
-        warnings = []
-        for fnum in range(HEADER_TRACK_COUNT):
-            f_flag, f_name_offset, f_start, f_size = HEADER_FILE_STRUCT.unpack_from(
-                files_data, fnum*HEADER_FILE_STRUCT.size)
-            if f_flag == 0xFFFF and f_start == 0xFFFFFFFF: # Empty track
-                continue
-            if f_size > 100_000_000 or f_start > 100_000_000:
-                warnings.append(f'Invalid value for track {fnum}: {f_flag=}, {f_name_offset=}, {f_start=}, {f_size=}')
-                continue
-            if f_name_offset == 0:
-                f_name = ''
-            else:
-                # Null-terminate, remove any trailing \xff (in case of invalid eeprom), decode but ignore errors
-                f_name = data[f_name_offset:]\
-                    .split(b'\x00')[0].strip(b'\xff').decode('utf-8', errors='backslashreplace')
-            tracks.append(
-                MemoryTrackEntry(num=fnum, flags=f_flag, start=f_start, size=f_size, name=f_name, origin=None))
+        tracks: list[MemoryTrackEntry] = []
+        warnings: list[str] = []
+        pos = 4
 
-        # TODO: check for unknown data after header
+        while pos < len(data):
+            if data[pos] == 0xFF:
+                pos += 1
+                break
+
+            try:
+                rec_type, pos = _vle_decode(data, pos)
+            except FileFormatError as err:
+                warnings.append(f'Cannot decode record type at {pos}: {err}')
+                break
+
+            if RECORD_TRACK_MIN <= rec_type <= RECORD_TRACK_MAX:
+                try:
+                    track_size, pos = _vle_decode(data, pos)
+                    track_start_blocks, pos = _vle_decode(data, pos)
+                except FileFormatError as err:
+                    warnings.append(f'Cannot decode TRACK record fields: {err}')
+                    break
+
+                tracks.append(MemoryTrackEntry(
+                    track_type=rec_type,
+                    start=track_start_blocks * EEPROM_PAGE_SIZE,
+                    size=track_size,
+                    triggers=(),
+                    origin=None,
+                ))
+                continue
+
+            if RECORD_TRIGGER_MIN <= rec_type <= RECORD_TRIGGER_MAX:
+                try:
+                    trig_flags, pos = _vle_decode(data, pos)
+                except FileFormatError as err:
+                    warnings.append(f'Cannot decode TRIGGER record fields: {err}')
+                    break
+                if not tracks:
+                    warnings.append(f'Ignoring trigger without preceding track: event=0x{rec_type:X}')
+                    continue
+                last_track = tracks[-1]
+                tracks[-1] = dataclasses.replace(
+                    last_track,
+                    triggers=last_track.triggers + (Trigger(event=rec_type, flags=trig_flags),)
+                )
+                continue
+
+            warnings.append(f'Unknown record type 0x{rec_type:X}, stopping parser')
+            break
+
+        # Track titles
+        for idx in range(len(tracks)):
+            if pos >= len(data):
+                warnings.append(f'Not enough track titles, missing title for track {idx}')
+                break
+            title_end = data.find(b'\x00', pos)
+            if title_end < 0:
+                warnings.append(f'Unterminated title for track {idx}')
+                break
+            title = data[pos:title_end].strip(b'\xff').decode('utf-8', errors='backslashreplace')
+            tracks[idx] = dataclasses.replace(tracks[idx], name=title)
+            pos = title_end + 1
+
+        stored_checksum = None
+        calc_checksum = None
+        if pos + 4 <= len(data):
+            stored_checksum = struct.unpack_from('<L', data, pos)[0]
+            calc_checksum = binascii.crc32(data[:pos]) & 0xFFFFFFFF
+            if stored_checksum != calc_checksum:
+                warnings.append(
+                    f'Checksum mismatch: stored=0x{stored_checksum:08X}, calculated=0x{calc_checksum:08X}')
+        else:
+            warnings.append('Missing checksum field in header')
+
         try:
             return cls.from_tracks(tracks, extra_warnings=warnings)
         except FileFormatError as err:
@@ -246,25 +473,29 @@ class MemoryContents:
 
 
     @classmethod
-    def from_tracks(cls, tracks: Iterable[MemoryTrackEntry], *, extra_warnings: Iterable[str]=()) -> "MemoryContents":
-        tracks = sorted(list(tracks), key=lambda x: x.num)
-        num_seen: list[int] = []
+    def from_tracks(
+        cls,
+        tracks: Iterable[MemoryTrackEntry],
+        *,
+        extra_warnings: Iterable[str] = (),
+    ) -> "MemoryContents":
+        tracks = list(tracks)
         warnings: list[str] = list(extra_warnings)
 
-        pos = HEADER_MAX_LEN
-        for track in sorted(tracks, key=lambda x: x.start):
-            if track.num not in range(HEADER_TRACK_COUNT):
-                raise FileFormatError(f'Invalid track number in {track!a}')
-            if track.num in num_seen:
-                raise FileFormatError(f'Duplicated track number {track.num} ({num_seen=})')
+        header_len = cls._header_len_from_tracks(tracks)
+        pos = header_len
+        for idx, track in sorted(enumerate(tracks), key=lambda x: x[1].start):
             if pos > track.start:
                 raise FileFormatError(f'Intersecting track: {pos=}, found {track!a}')
             if pos != track.start:
                 warnings.append(
-                    f'Empty space between {num_seen} and {track.num}: {track.start-pos} bytes at offset {pos}')
+                    f'Empty space before track {idx}: {track.start-pos} bytes at offset {pos}')
             pos = track.start + track.size_with_padding()
-            num_seen.append(track.num)
 
-        summary = f'{len(num_seen)} tracks, {pos // 1024 + 1}KB used'
+        summary = f'{len(tracks)} tracks, {(pos + 1023) // 1024}KB used'
 
-        return MemoryContents(tracks=tuple(tracks), warnings=tuple(warnings), summary=summary)
+        return MemoryContents(
+            tracks=tuple(tracks),
+            warnings=tuple(warnings),
+            summary=summary,
+        )

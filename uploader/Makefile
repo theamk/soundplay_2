@@ -9,7 +9,7 @@ mypy:
 	uv run --extra lint mypy *.py
 
 pyright:  # For vs.code compat
-	uv run --extra lint pyright
+	PYRIGHT_PYTHON_IGNORE_WARNINGS=1 uv run --extra lint pyright
 
 clean:
 	rm -rf *~ .*~ __pycache__ .venv .mypy_cache .pytest_cache
