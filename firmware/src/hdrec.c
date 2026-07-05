@@ -17,6 +17,7 @@ static __data uint16_t hdrec_pos = 0;
 static __data uint8_t hdrec_ready = 0;
 
 // Current trigger context produced by hdrec_next_trigger().
+// 1-based track number; 0 means no TRACK record parsed yet.
 uint8_t hdrec_track_num = 0;
 uint32_t hdrec_track_start = 0;
 uint32_t hdrec_track_len = 0;
@@ -69,7 +70,7 @@ uint8_t hdrec_load_data() {
 
   hdrec_ready = 0;
   hdrec_pos = 0;
-  hdrec_track_num = 0xFF;
+  hdrec_track_num = 0;
   hdrec_track_start = 0;
   hdrec_track_len = 0;
   hdrec_track_flags = 0;
@@ -99,7 +100,7 @@ uint8_t hdrec_load_data() {
 
 void hdrec_reset() {
   hdrec_pos = 4; // skip magic
-  hdrec_track_num = 0xFF;
+  hdrec_track_num = 0;
   hdrec_track_start = 0;
   hdrec_track_len = 0;
   hdrec_track_flags = 0;

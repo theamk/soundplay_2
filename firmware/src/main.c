@@ -30,7 +30,7 @@ INTERRUPT(Int3_Routine, EXTI_VectInt3);
 INTERRUPT(Int4_Routine, EXTI_VectInt4);
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0);
 
-static __data uint8_t next_test_track = 0;
+static __data uint8_t next_test_track = 1;
 
 static uint8_t event_from_inputs(uint8_t trig_bits) {
   if (trig_bits & (1 << 0)) { return 0x40; } // FALL_A
@@ -70,7 +70,7 @@ static uint8_t select_track_for_test() {
     }
   }
 
-  // Reached end before requested track: wrap to track 0.
+  // Reached end before requested track: wrap to the first track.
   if (hdrec_track_num != want) {
     hdrec_reset();
     if (!hdrec_next_track()) {

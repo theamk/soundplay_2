@@ -4,6 +4,7 @@
 #include "fw_hal.h"
 
 // Current trigger context produced by hdrec_next_trigger().
+// hdrec_track_num is 1-based and equals 0 when no TRACK record has been seen yet.
 extern uint8_t hdrec_track_num;
 extern uint32_t hdrec_track_start;
 extern uint32_t hdrec_track_len;

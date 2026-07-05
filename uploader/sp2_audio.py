@@ -42,6 +42,7 @@ import sys
 class Compression(enum.Enum):
     """Audio formats supported by the board
     Lowercased version of enum names are also used as file extensions.
+    The numeric values match the values in MEMORY_LAYOUT.md
     """
     # Unsigned, mono, 8 bit, 8000 Hz
     RAW8U = 1
@@ -51,6 +52,7 @@ class Compression(enum.Enum):
     # VOX = 2
 
 def calculate_duration_s(data_len: int, compression: Compression) -> float:
+    """Given the size of data block and compression, calculate the duration of audio in seconds"""
     if compression == Compression.RAW8U        :
         return data_len / 8000.0
     assert False

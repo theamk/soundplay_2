@@ -92,8 +92,9 @@ class Uploader:
             self.logger.info(f'| Pending changes found (to send: {self.need_update_tracks})')
         self.logger.info(f'| Summary: {self.memory.summary}')
         for track_num, track in enumerate(self.memory.tracks):
+            track_num_user = track_num + 1
             change_flag = " [TO-SEND]" if track_num in self.need_update_tracks else ""
-            self.logger.info(f'| Track [{track_num}] {track}{change_flag}')
+            self.logger.info(f'| Track [{track_num_user}] {track}{change_flag}')
             self.logger.debug(f'  {track!a}')
         for s in self.memory.warnings:
             self.logger.info(f'| Warning: {s}')
@@ -121,7 +122,7 @@ class Uploader:
             return
         os.makedirs(dest_dir, exist_ok=True)
         for track_num, track in enumerate(self.memory.tracks):
-            outname = os.path.join(dest_dir, f'{track_num}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
+            outname = os.path.join(dest_dir, f'{track_num + 1}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
             outname += '.' + track.compression.name.lower()
 
             if self._conn:
@@ -174,7 +175,7 @@ class Uploader:
         Does not write anything until apply_changes() is called.
         """
         self.memory, track_num = self.memory.with_track(af)
-        self.logger.info(f'Appended new track [{track_num}]: {self.memory.tracks[track_num]}')
+        self.logger.info(f'Appended new track [{track_num + 1}]: {self.memory.tracks[track_num]}')
         # Mark thread as "need to upload"
         self.need_update = True
         self.need_update_tracks.append(track_num)
@@ -183,10 +184,10 @@ class Uploader:
         self.memory, modified = self.memory.with_track_triggers(track_num, triggers)
         if modified:
             self.logger.info(
-                f'Triggers for track {track_num} updated to: {" ".join(str(t) for t in triggers)}')
+                f'Triggers for track {track_num + 1} updated to: {" ".join(str(t) for t in triggers)}')
             self.need_update = True
         else:
-            self.logger.info(f'Triggers for track {track_num} were already set')
+            self.logger.info(f'Triggers for track {track_num + 1} were already set')
 
     def _send_block(self, data: bytes, offset: int, *, verify: bool = False) -> None:
         if self._conn:
@@ -215,7 +216,7 @@ class Uploader:
             return
 
         for num in self.need_update_tracks:
-            self.logger.info(f'Writing track {num}')
+            self.logger.info(f'Writing track {num + 1}')
             data, offset = self.memory.render_track(num)
             self._send_block(data, offset=offset, verify=verify)
 
@@ -262,8 +263,8 @@ def main() -> None:
         help='After upload/download/erase, verify flash crc32')
     extrasgroup.add_argument(
            '-t', '--trigger', action='append', metavar='TRACK=EVENT[,FLAGS...] [EVENT[,FLAGS...]]...',
-           help='Set trigger list for a track index. Pass one quoted string per track, for example: '
-               '"0=FALL_A,REPEAT_X2,0x10 0x49". '
+           help='Set trigger list for a track. Pass one quoted string per track, for example: '
+               '"1=FALL_A,REPEAT_X2,0x10 0x49". '
                'EVENT may be a name (FALL_A..FALL_D) or integer; flags are optional and may be names '
                '(for example REPEAT_X2, REPEAT_X5) and/or integers. '
                'Multiple --trigger options may be provided.')
@@ -299,7 +300,10 @@ def main() -> None:
             parser.error('Could not parse empty --trigger value')
         try:
             key, first_trigger = arg_group[0].split('=', 1)
-            track_num = int(key, 0)
+            track_num_user = int(key, 0)
+            if track_num_user < 1:
+                raise ValueError('Track numbers are 1-based and must be >= 1')
+            track_num = track_num_user - 1
             trigger_list = [Trigger.from_string(first_trigger)]
             trigger_list.extend(Trigger.from_string(v) for v in arg_group[1:])
             trigger_steps.append((track_num, tuple(trigger_list)))
