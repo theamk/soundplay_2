@@ -8,6 +8,8 @@ extern volatile uint8_t test_event;
 // current value of trigger inputs, bit0=A, bit3=D, etc.. Inverted, so default is 0.
 uint8_t get_trigger_input();
 
+void aux_enable(uint8_t enable);
+
 #if defined(PCB_REV1) || defined(PCB_REV1_K17T)
 // ***************************************************************************
 // ***************************************************************************
@@ -69,7 +71,7 @@ uint8_t get_trigger_input();
 #define TRIG_B   P36       // INT2, labeled AUX_B
 // For noise immunity reasons, enable pull-up on AUXA/AUXB
 #define TRIG_INIT() \
-  AUXA_PIN=1; AUXB_PIN=1; GPIO_P3_SetMode(GPIO_Pin_2|GPIO_Pin_6, GPIO_Mode_Input_HIP); \
+  TRIG_A=1; TRIG_B=1; GPIO_P3_SetMode(GPIO_Pin_2|GPIO_Pin_6, GPIO_Mode_Input_HIP); \
   GPIO_SetPullUp(GPIO_Port_3, GPIO_Pin_2|GPIO_Pin_6, 1);
 
 

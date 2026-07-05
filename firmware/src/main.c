@@ -255,7 +255,7 @@ void main(void)
       if (1) { //LOOP_SWITCH) {
         UART1_TxString("Playback done, sleeping\n");
         EEPROM_Shutdown();
-        AUX_nOUT = 1;
+        aux_enable(0);
         PWMA_PWM1_SetCaptureCompareValue(0);
         SYS_Delay(10); // pass few PWM cycles
 
@@ -275,7 +275,7 @@ void main(void)
               (trig_event & (1<<2)) ? 3 :
               (trig_event & (1<<3)) ? 4 :
               0; // must be test_event
-            AUX_nOUT = 0;
+            aux_enable(1);
             break;
           }
 

@@ -24,10 +24,6 @@
 // binary protocol:
 // PC sends fixed 10-byte packet: \xC7 CMD LEN1 LEN2 | OFFS1 OFFS2 OFFS3 OFFS4 | CRC1 CRC2
 // Commands: see CMD_ constants below
-//    0 = no-op
-//    1 = write EEPROM  (followed by LEN1 bytes + 2 CRC over data)
-//    2 = read EEPROM
-//    3 = calculate CRC32 over EEPROM data
 // Device responds with 6 bytes : \xC8 STATUS VAR1 VAR2 CRC1 CRC2
 // Status: see ERR_ constants
 

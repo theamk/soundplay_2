@@ -14,7 +14,7 @@ INTERRUPT(Int2_Routine, EXTI_VectInt2) { trig_event |= (1<<1); }
 INTERRUPT(Int3_Routine, EXTI_VectInt3) {}
 INTERRUPT(Int4_Routine, EXTI_VectInt4) {}
 
-inline static void _Interrupt_Init()_ {
+inline static void _Interrupt_Init() {
   // SETUP_BTN is P33, a.k.a INT1. Enable interrupt
   EXTI_Int1_SetTrigByFall;  EXTI_Int1_SetIntState(1);
   // AUX_A is P32, a.k.a INT0. Enable it too
@@ -29,6 +29,7 @@ uint8_t get_trigger_input() {
     (TRIG_B ? 0 : (1 << 1));
 }
 
+void aux_enable(uint8_t enabled) { (void)enabled; }
 
 #elif defined(PCB_REV2)
 
@@ -58,6 +59,10 @@ uint8_t get_trigger_input() {
     (TRIG_B ? 0 : (1 << 1)) |
     (TRIG_C ? 0 : (1 << 2)) |
     (TRIG_D ? 0 : (1 << 3));
+}
+
+void aux_enable(uint8_t enable) {
+  AUX_nOUT = !enable;
 }
 
 #else
