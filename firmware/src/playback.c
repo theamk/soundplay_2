@@ -120,7 +120,7 @@ uint8_t select_track_for_event(uint8_t wanted_event) {
 }
 
 uint8_t select_track_from_hdrec_buffer() {
-  DEBUG_PRINTF("Start playback, event=0x%X, trig_flags=0x%lX, track=%d, start=0x%lX, size=%ld, track_flags=0x%X\n",
+  DEBUG_PRINTF("Start playback, trig=0x%X, trig_flags=0x%lX, track=%d, start=0x%lX, size=%ld, track_flags=0x%X\n",
       hdrec_trig_event, hdrec_trig_flags, hdrec_track_num, hdrec_track_start, hdrec_track_len, hdrec_track_flags & 0xF);
   track_mode = hdrec_track_flags & 0x03;
   if (track_mode != 1 && track_mode != 2) {

@@ -154,3 +154,51 @@ uint8_t hdrec_next_trigger() {
 
   return 0;
 }
+
+uint8_t hdrec_next_track() {
+  uint32_t rec_type;
+  uint32_t value0;
+  uint32_t value1;
+
+  if (!hdrec_ready) {
+    return 0;
+  }
+
+  while (hdrec_pos < HDREC_BUF_LEN) {
+    if (hdrec_buf[hdrec_pos] == 0xFF) {
+      // End of record list.
+      return 0;
+    }
+
+    if (hdrec_vle_next(&rec_type)) {
+      return 0;
+    }
+
+    if (rec_type >= HDREC_TRACK_MIN && rec_type <= HDREC_TRACK_MAX) {
+      // TRACK: type, len, start_in_256_blocks
+      if (hdrec_vle_next(&value0) || hdrec_vle_next(&value1)) {
+        return 0;
+      }
+      hdrec_track_num++;
+      hdrec_track_flags = (uint8_t)rec_type;
+      hdrec_track_len = value0;
+      hdrec_track_start = value1 * EEPROM_PAGE;
+      hdrec_trig_event = 0;
+      hdrec_trig_flags = 0;
+      return 1;
+    }
+
+    if (rec_type >= HDREC_TRIG_MIN && rec_type <= HDREC_TRIG_MAX) {
+      // TRIGGER: type, flags
+      if (hdrec_vle_next(&value0)) {
+        return 0;
+      }
+      continue;
+    }
+
+    // Unknown record type.
+    return 0;
+  }
+
+  return 0;
+}

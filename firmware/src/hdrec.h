@@ -22,4 +22,9 @@ void hdrec_reset();
 // Returns 1 when trigger is found and globals are updated, 0 on end/error.
 uint8_t hdrec_next_trigger();
 
+// Advance parser until next TRACK record.
+// Updates hdrec_track_* and clears hdrec_trig_*.
+// Returns 1 when track is found, 0 on end/error.
+uint8_t hdrec_next_track();
+
 #endif

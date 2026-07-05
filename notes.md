@@ -197,3 +197,6 @@ Major change with new focus - general "sound FX" device
   Will blue-wire it to pin 20, P1.1
 - Need to rename AUX\_EN -> AUX\_OUT in schematics
 - There is a bit of click when powering up, even when volume pot is low
+- The lower frequency (~200Hz) are attenuated. Is this my speaker or amplifier?
+  - `../uploader/sp2_uploader.py sine:200,1 sine:400,1 sine:600,1 sine:800,1 sine:1200,1 sine:1600,1 sine:1800,1`
+  - hm, `./sp2_audio.py --play sine:200,1` is pretty inaudible too, so maybe it's not hardware?
