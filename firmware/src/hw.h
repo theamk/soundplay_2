@@ -6,6 +6,9 @@ extern volatile uint8_t trig_event;
 // Current value of trigger inputs, bit0=A, bit3=D, etc.. Inverted, so default is 0.
 uint8_t get_trigger_input();
 
+// power-down everything we can and sleep until trig_event becomes non-zero
+void sleep_until_trig_event();
+
 void aux_enable(uint8_t enable);
 
 #if defined(PCB_REV1) || defined(PCB_REV1_K17T)

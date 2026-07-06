@@ -130,3 +130,20 @@ void GPIO_Init() {
 
   _Interrupt_Init();
 }
+
+void sleep_until_trig_event() {
+  LED = 0;
+  EEPROM_Shutdown();
+  aux_enable(0);
+  PWMA_PWM1_SetCaptureCompareValue(0);
+  SYS_Delay(10); // pass few PWM cycles
+
+  while (1) {
+    SYS_Delay(5); // If multiple inputs changed, give signal time to propagate
+    uint8_t trig_inputs = get_trigger_input();
+    DEBUG_PRINTF("Sleep TRIG=0x%X EVT=0x%X\n", trig_inputs, trig_event);
+    if (trig_event) { break; }
+    PCON = 0x02; // go to to sleep mode
+  }
+  EEPROM_Init();
+}

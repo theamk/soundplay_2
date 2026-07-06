@@ -30,7 +30,7 @@ INTERRUPT(Int3_Routine, EXTI_VectInt3);
 INTERRUPT(Int4_Routine, EXTI_VectInt4);
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0);
 
-static __data uint8_t next_test_track = 1;
+static uint8_t next_test_track = 1;
 
 static uint8_t event_from_inputs(uint8_t trig_bits) {
   if (trig_bits & (1 << 0)) { return 0x40; } // FALL_A
@@ -40,23 +40,6 @@ static uint8_t event_from_inputs(uint8_t trig_bits) {
   if (trig_bits & (1 << 4)) { return 0x44; } // RISE_A
   if (trig_bits & (1 << 5)) { return 0x45; } // RISE_B
   return 0;
-}
-
-void sleep_until_trig_event() {
-  LED = 0;
-  EEPROM_Shutdown();
-  aux_enable(0);
-  PWMA_PWM1_SetCaptureCompareValue(0);
-  SYS_Delay(10); // pass few PWM cycles
-
-  while (1) {
-    SYS_Delay(5); // If multiple inputs changed, give signal time to propagate
-    uint8_t trig_inputs = get_trigger_input();
-    DEBUG_PRINTF("Sleep TRIG=0x%X EVT=0x%X\n", trig_inputs, trig_event);
-    if (trig_event) { break; }
-    PCON = 0x02; // go to to sleep mode
-  }
-  EEPROM_Init();
 }
 
 static uint8_t select_track_for_test() {
