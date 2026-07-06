@@ -31,6 +31,10 @@ INTERRUPT(Int4_Routine, EXTI_VectInt4);
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0);
 
 static uint8_t next_test_track = 1;
+static uint8_t repeat_left = 0;             // additional playbacks after current one
+static uint8_t current_trig_num = 0;        // 1-based trigger index for replay
+
+#define REPEAT_FOREVER   0xFF
 
 static uint8_t event_from_inputs(uint8_t trig_bits) {
   if (trig_bits & (1 << 0)) { return 0x40; } // FALL_A
@@ -40,6 +44,72 @@ static uint8_t event_from_inputs(uint8_t trig_bits) {
   if (trig_bits & (1 << 4)) { return 0x44; } // RISE_A
   if (trig_bits & (1 << 5)) { return 0x45; } // RISE_B
   return 0;
+}
+
+static void update_repeat_from_current_trigger() {
+  uint8_t repeat_mode = (uint8_t)((hdrec_trig_flags >> TRIG_FLAGS_REPEAT_SHIFT) & TRIG_FLAGS_REPEAT_MASK);
+  if (repeat_mode == 0) {
+    repeat_left = 0; // x1
+  } else if (repeat_mode == 1) {
+    repeat_left = 1; // x2 total
+  } else if (repeat_mode == 2) {
+    repeat_left = 4; // x5 total
+  } else {
+    repeat_left = REPEAT_FOREVER; // forever
+  }
+}
+
+static uint8_t select_track_for_trigger_num(uint8_t wanted_trig_num) {
+  hdrec_reset();
+  while (1) {
+    if (!hdrec_next_trigger()) {
+      DEBUG_PRINTF("No track found for trigger #%d\n", wanted_trig_num);
+      return 0;
+    }
+    if (hdrec_trig_num == wanted_trig_num) {
+      break;
+    }
+  }
+  return select_track_from_hdrec_buffer();
+}
+
+static uint8_t select_track_for_event(uint8_t wanted_event) {
+  hdrec_reset();
+  while (1) {
+    if (!hdrec_next_trigger()) {
+      DEBUG_PRINTF("No track found for event 0x%X\n", wanted_event);
+      current_trig_num = 0;
+      repeat_left = 0;
+      return 0;
+    }
+    if (hdrec_trig_event == wanted_event) {
+      break;
+    }
+  }
+
+  current_trig_num = hdrec_trig_num;
+  if (!select_track_from_hdrec_buffer()) {
+    current_trig_num = 0;
+    repeat_left = 0;
+    return 0;
+  }
+  update_repeat_from_current_trigger();
+  return 1;
+}
+
+static uint8_t maybe_repeat_current_track() {
+  if (!repeat_left || !current_trig_num) {
+    return 0;
+  }
+  if (!select_track_for_trigger_num(current_trig_num)) {
+    repeat_left = 0;
+    current_trig_num = 0;
+    return 0;
+  }
+  if (repeat_left != REPEAT_FOREVER) {
+    repeat_left--;
+  }
+  return 1;
 }
 
 static uint8_t select_track_for_test() {
@@ -65,6 +135,9 @@ static uint8_t select_track_for_test() {
   if (!select_track_from_hdrec_buffer()) {
     return 0;
   }
+  // Test playback is track-driven, not trigger-driven: disable trigger repeat state.
+  current_trig_num = 0;
+  repeat_left = 0;
   next_test_track = hdrec_track_num + 1;
   return 1;
 }
@@ -104,6 +177,10 @@ void main(void)
     maybe_reload_buffers();
 
     if (!buff_enabled) {
+      if (maybe_repeat_current_track()) {
+        continue;
+      }
+
       // Clear any pending events
       trig_event = 0;
       sleep_until_trig_event();
@@ -117,7 +194,7 @@ void main(void)
       uint8_t wanted_event = event_from_inputs(trig_event);
       trig_event = 0;
       if (wanted_event) {
-         select_track_for_event(wanted_event);
+        select_track_for_event(wanted_event);
       }
     }
   }

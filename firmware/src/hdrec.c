@@ -22,6 +22,7 @@ uint8_t hdrec_track_num = 0;
 uint32_t hdrec_track_start = 0;
 uint32_t hdrec_track_len = 0;
 uint8_t hdrec_track_flags = 0;
+uint8_t hdrec_trig_num = 0;
 uint8_t hdrec_trig_event = 0;
 uint32_t hdrec_trig_flags = 0;
 
@@ -74,6 +75,7 @@ uint8_t hdrec_load_data() {
   hdrec_track_start = 0;
   hdrec_track_len = 0;
   hdrec_track_flags = 0;
+  hdrec_trig_num = 0;
   hdrec_trig_event = 0;
   hdrec_trig_flags = 0;
 
@@ -104,6 +106,7 @@ void hdrec_reset() {
   hdrec_track_start = 0;
   hdrec_track_len = 0;
   hdrec_track_flags = 0;
+  hdrec_trig_num = 0;
   hdrec_trig_event = 0;
   hdrec_trig_flags = 0;
 }
@@ -144,6 +147,7 @@ uint8_t hdrec_next_trigger() {
       if (hdrec_vle_next(&value0)) {
         return 0;
       }
+      hdrec_trig_num++;
       hdrec_trig_event = (uint8_t)rec_type;
       hdrec_trig_flags = value0;
       return 1;
@@ -184,6 +188,7 @@ uint8_t hdrec_next_track() {
       hdrec_track_flags = (uint8_t)rec_type;
       hdrec_track_len = value0;
       hdrec_track_start = value1 * EEPROM_PAGE;
+      hdrec_trig_num = 0;
       hdrec_trig_event = 0;
       hdrec_trig_flags = 0;
       return 1;

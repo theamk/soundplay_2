@@ -36,6 +36,8 @@ extern uint8_t hdrec_track_num;
 extern uint32_t hdrec_track_start;
 extern uint32_t hdrec_track_len;
 extern uint8_t hdrec_track_flags;
+// 1-based index of trigger records returned by hdrec_next_trigger(); 0 means none yet.
+extern uint8_t hdrec_trig_num;
 extern uint8_t hdrec_trig_event;
 extern uint32_t hdrec_trig_flags;
 
