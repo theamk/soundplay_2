@@ -116,8 +116,8 @@ void main(void)
 
       uint8_t wanted_event = event_from_inputs(trig_event);
       trig_event = 0;
-      if (wanted_event && select_track_for_event(wanted_event)) {
-        aux_enable(1);
+      if (wanted_event) {
+         select_track_for_event(wanted_event);
       }
     }
   }

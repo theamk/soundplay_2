@@ -3,6 +3,33 @@
 
 #include "fw_hal.h"
 
+// Trigger flag bitfields (hdrec_trig_flags).
+#define TRIG_FLAGS_WHILE_ACTIVE_SHIFT    0
+#define TRIG_FLAGS_WHILE_ACTIVE_MASK     0x01
+
+#define TRIG_FLAGS_INTERRUPTABLE_SHIFT   1
+#define TRIG_FLAGS_INTERRUPTABLE_MASK    0x01
+
+#define TRIG_FLAGS_REPEAT_SHIFT          2
+#define TRIG_FLAGS_REPEAT_MASK           0x03
+
+#define TRIG_FLAGS_VOLUME_SHIFT          4
+#define TRIG_FLAGS_VOLUME_MASK           0x03
+
+#define TRIG_FLAGS_PAUSE_SHIFT           6
+#define TRIG_FLAGS_PAUSE_MASK            0x03
+
+#define TRIG_FLAGS_AUX_OUT_SHIFT         8
+#define TRIG_FLAGS_AUX_OUT_MASK          0x03
+
+#define AUX_OUT_OFF             0
+#define AUX_OUT_CONTINUOUS      1
+#define AUX_OUT_PULSE_ONCE      2
+#define AUX_OUT_BLINK           3
+
+#define TRIG_FLAGS_EMIT_EVENT_SHIFT      14
+#define TRIG_FLAGS_EMIT_EVENT_MASK       0x07
+
 // Current trigger context produced by hdrec_next_trigger().
 // hdrec_track_num is 1-based and equals 0 when no TRACK record has been seen yet.
 extern uint8_t hdrec_track_num;

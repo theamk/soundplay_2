@@ -7,7 +7,7 @@
 
 #include "vox_adpcm.h"
 
-// How often to print stats, units of f_sample/256 = ~31Hz
+// How often to print stats, units of 40Hz
 #define STAT_INTERVAL   20
 
 // buffer, shared between voice and serial comms
@@ -34,15 +34,11 @@ volatile __data uint8_t timer1 = 1;
 volatile __data uint8_t stat_timer = 0; // decreased @ 40Hz
 volatile __data uint8_t overruns = 0;
 
+__data uint8_t aux_out_mode = AUX_OUT_OFF;
+__data uint8_t aux_tick_counter = 0;
+
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 {
-  if (--timer1 == 0) {
-    stat_timer--;
-    timer1 = 200; // reload, every 40Hz
-
-    if (buff_enabled) { LED = !LED; };
-  }
-
   if (!buff_enabled) {
     return;
   }
@@ -83,9 +79,31 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
         // done!
         buff_enabled = 0;
         AMP_OFF = 1;  // disable amp
+        aux_enable(0);
+        aux_tick_counter = 0;
       }
     }
   }
+
+  if (--timer1 == 0) {
+    stat_timer--;
+    timer1 = 200; // reload, every 40Hz
+
+    if (buff_enabled) { LED = !LED; };
+
+    if (aux_out_mode == AUX_OUT_PULSE_ONCE) {
+      if (aux_tick_counter) {
+        aux_tick_counter--;
+      }
+      if (aux_tick_counter == 0) {
+        aux_enable(0);
+      }
+    } else if (aux_out_mode == AUX_OUT_BLINK) {
+      aux_tick_counter = (aux_tick_counter + 1) & 0x07; // 0..7 at 40Hz
+      aux_enable(aux_tick_counter < 4);
+    }
+  }
+
 }
 
 void maybe_reload_buffers() {
@@ -136,6 +154,21 @@ uint8_t select_track_from_hdrec_buffer() {
 
   track_read_pos = hdrec_track_start;
   track_end = hdrec_track_len + track_read_pos;
+  aux_out_mode = (uint8_t)((hdrec_trig_flags >> TRIG_FLAGS_AUX_OUT_SHIFT) & TRIG_FLAGS_AUX_OUT_MASK);
+  aux_tick_counter = 0;
+
+  if (aux_out_mode == AUX_OUT_CONTINUOUS) {
+    aux_enable(1);
+  } else if (aux_out_mode == AUX_OUT_PULSE_ONCE) {
+    aux_enable(1);
+    aux_tick_counter = 10; // 10 ticks at 40Hz = 0.25s
+  } else if (aux_out_mode == AUX_OUT_BLINK) {
+    aux_enable(1);
+    aux_tick_counter = 0;
+  } else {
+    aux_enable(0);
+  }
+
   uint32_t mem_end = eeprom_size_kb * 1024ULL;
   // Check sum and both components separately to prevent integer overflows.
   if ((track_read_pos > mem_end) || (hdrec_track_len > mem_end) || (track_end > mem_end)) {
