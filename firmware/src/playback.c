@@ -7,18 +7,21 @@
 
 #include "vox_adpcm.h"
 
+// How often to print stats, units of f_sample/256 = ~31Hz
+#define STAT_INTERVAL   20
 
 // buffer, shared between voice and serial comms
 __xdata uint8_t buffer[BUFFER_SIZE];
 
-__data uint8_t dc8 = 0;
-
 uint16_t delay_samples = 0;
 
+#define CHUNK_SIZE              32
+#define NUM_CHUNKS              (BUFFER_SIZE / CHUNK_SIZE)
+
 // Interface for buffer.. the buffer itself is refilled in main() loop
-__data uint16_t buff_pos = 0;
-__data volatile uint8_t buff1_empty = 0;
-__data volatile uint8_t buff2_empty = 0;
+__data uint8_t buff_chunk_pos = 0;           // position within current chunk (0-31)
+__data volatile uint8_t buff_chunk_playing = 0;  // total chunks consumed (wraps at 256)
+__data volatile uint8_t buff_chunk_ready = 0;    // total chunks loaded (wraps at 256)
 __data volatile uint8_t buff_enabled = 0;
 __data volatile uint8_t  buff_total_samples_b1 = 0; // low byte
 __data volatile uint16_t buff_total_samples_b23 = 0; // next 2 bytes
@@ -44,14 +47,18 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
     return;
   }
 
+  // Calculate absolute position in buffer from chunk and position within chunk
+  // This is only fast enough because it becomes logical shifts and AND's after optimization.
+  uint16_t sample_offset = (buff_chunk_playing % NUM_CHUNKS) * CHUNK_SIZE + buff_chunk_pos;
+  uint8_t dc8 = buffer[sample_offset];
+
   if (track_mode == 2) {
     // vox compression
-    int16_t dc16 = vox_adpcm_decode(buffer[buff_pos]);
+    int16_t dc16 = vox_adpcm_decode(buffer[sample_offset]);
     dc8 = (dc16 + 2048) >> 4; // offset by 2048, shift into 8 bits
-  } else {
-    // No compression, raw unsigned values
-    dc8 = buffer[buff_pos];
-  }
+  };
+  // in track_mode=1, no compression, raw unsigned values
+
   uint8_t sw2_save = P_SW2; // preserve SXFX_* state
 #ifdef RATE_2X
   PWMA_PWM1_SetCaptureCompareValue((uint16_t)(dc8 >> 1));
@@ -61,14 +68,14 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
   P_SW2 = sw2_save;
 
   if ((track_mode != 2) || vox_adpcm_should_advance()) {
-    buff_pos++;
-    if (buff_pos == (BUFFER_SIZE >> 1)) {
-      buff1_empty = 1;
-      if (buff2_empty) { overruns += 1; }
-    } else if (buff_pos == BUFFER_SIZE) {
-      buff2_empty = 1;
-      if (buff1_empty) { overruns += 1; }
-      buff_pos = 0;
+    buff_chunk_pos++;
+    if (buff_chunk_pos >= CHUNK_SIZE) {
+      buff_chunk_pos = 0;
+      buff_chunk_playing++;
+      // Check if next chunk is ready
+      if (buff_chunk_playing == buff_chunk_ready) {
+        overruns++;
+      }
     }
 
     if (!buff_total_samples_b1--) {
@@ -82,21 +89,20 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 }
 
 void maybe_reload_buffers() {
-  // Reload buffers
-  if (buff1_empty) {
-    EEPROM_read(track_read_pos, &buffer[0], (BUFFER_SIZE >> 1));
-    buff1_empty = 0;
-    track_read_pos += (BUFFER_SIZE >> 1);
+  // Load 32-byte chunks one at a time as they become available.
+  // Keep buff_chunk_ready ahead of buff_chunk_playing to ensure data is available.
+  while ((uint8_t)buff_chunk_ready < (uint8_t)(buff_chunk_playing + NUM_CHUNKS)) {
+    uint8_t chunk_idx = buff_chunk_ready % NUM_CHUNKS;
+    uint16_t chunk_offset = chunk_idx * CHUNK_SIZE;
+    EEPROM_read(track_read_pos, &buffer[chunk_offset], CHUNK_SIZE);
+    track_read_pos += CHUNK_SIZE;
+    buff_chunk_ready++;
   }
-  if (buff2_empty) {
-    EEPROM_read(track_read_pos, &buffer[(BUFFER_SIZE >> 1)], (BUFFER_SIZE >> 1));
-    buff2_empty = 0;
-    track_read_pos += (BUFFER_SIZE >> 1);
-  }
+
   if (stat_timer == 0) {
     stat_timer = STAT_INTERVAL;
-    DEBUG_PRINTF("Progress: be=%d, bp=%u, bts=%u+%u, trp=%lld, ovr=%d\n",
-              buff_enabled, buff_pos, buff_total_samples_b23, buff_total_samples_b1,
+    DEBUG_PRINTF("Progress: enable=%d, bcp=%u, chunks=%u/%u, read_pos=%lld, ovr=%d\n",
+              buff_enabled, buff_chunk_pos, buff_chunk_playing, buff_chunk_ready,
               track_read_pos, overruns);
     if (overruns) {
       UART1_TxString("ERROR buffer overrun, EEPROM too slow\n");
@@ -137,14 +143,14 @@ uint8_t select_track_from_hdrec_buffer() {
     return 0;
   }
 
-  buff_pos = 0;
-  buff1_empty = 1;
-  buff2_empty = 1;
+  buff_chunk_pos = 0;
+  buff_chunk_playing = 0;
+  buff_chunk_ready = 0;
   buff_total_samples_b1 = (hdrec_track_len & 0xff);
   buff_total_samples_b23 = (hdrec_track_len >> 8) & 0xffff;
   vox_adpcm_init();
 
-  maybe_reload_buffers(); // pre-read buffers
+  maybe_reload_buffers(); // pre-read chunks
   buff_enabled = 1; // start sending data
   stat_timer = STAT_INTERVAL;
   SYS_Delay(1); // Wait for first few samples for DAC to warm up
