@@ -18,9 +18,12 @@ The memory layout table is parsed by code in firmware/src/main.c
 """
 
 from collections.abc import Iterable
-from typing import ClassVar, Optional
+from typing import Any, Optional, cast
 import binascii
 import dataclasses
+import functools
+import json
+from pathlib import Path
 import struct
 
 import sp2_audio
@@ -47,6 +50,68 @@ class FileFormatError(Exception):
 
 class HeaderTooLarge(FileFormatError):
     """Header is too large and would overlap first data track."""
+
+
+@functools.cache
+def get_settings_json() -> dict[str, Any]:
+    """Load uploader settings from JSON and cache parsed result."""
+    settings_path = Path(__file__).with_name('sp2_settings.json')
+    try:
+        with open(settings_path, 'r', encoding='utf-8') as f:
+            data = cast(dict[str, Any], json.load(f))
+    except OSError as err:
+        raise FileFormatError(f'Cannot read settings file {settings_path}: {err}') from err
+    except json.JSONDecodeError as err:
+        raise FileFormatError(f'Invalid JSON in settings file {settings_path}: {err}') from err
+    return data
+
+
+@functools.cache
+def _get_trigger_events() -> dict[int, str]:
+    groups = get_settings_json()['trigger_events']
+
+    events: dict[int, str] = {}
+    for group in groups:
+        elements = group['elements']
+        for key, value in elements.items():
+            event = int(key, 0)
+            events[event] = value
+    return events
+
+
+@functools.cache
+def _get_trigger_flag_tables() -> tuple[list[tuple[int, int, str]], dict[str, int]]:
+    fields = get_settings_json()['trigger_flags']
+
+    # For __str__: only non-zero values, same behavior as previous hardcoded flags.
+    display_flags: list[tuple[int, int, str]] = []
+    # For from_string: include all defined values, including zero-valued aliases.
+    parse_flags: dict[str, int] = {}
+
+    for field in fields:
+        field_name = field['short_name']
+        bit_start = field['bit_start']
+        bit_length = field['bit_length']
+        values = field['values']
+
+        mask = ((1 << bit_length) - 1) << bit_start
+        for idx, value in enumerate(values):
+            value_short = value['short']
+
+            flags_value = idx << bit_start
+            full_name = f'{field_name}={value_short}'
+
+            # Parsing aliases.
+            parse_flags[full_name] = flags_value
+            if bit_length == 1 and value_short == 'ON':
+                parse_flags[field_name] = flags_value
+                full_name = field_name
+
+            # String rendering uses explicit non-zero names only.
+            if flags_value != 0:
+                display_flags.append((mask, flags_value, full_name))
+
+    return display_flags, parse_flags
 
 
 def _vle_decode(data: bytes, start: int) -> tuple[int, int]:
@@ -112,29 +177,20 @@ def _default_trigger_event(track_num: int) -> int:
 class Trigger:
     """A trigger that starts playback for the track it is attached to."""
 
-    EVENTS: ClassVar[dict[int, str]] = {
-        RECORD_TRIGGER_MIN + 0: 'FALL_A',
-        RECORD_TRIGGER_MIN + 1: 'FALL_B',
-        RECORD_TRIGGER_MIN + 2: 'FALL_C',
-        RECORD_TRIGGER_MIN + 3: 'FALL_D',
-    }
-
-    FLAGS: ClassVar[list[tuple[int, int, str]]] = [
-        (0x06, 0x02, 'REPEAT_X2'),
-        (0x06, 0x04, 'REPEAT_X5'),
-    ]
-
     event: int
     flags: int = 0
 
     def __str__(self) -> str:
-        event_str = self.EVENTS.get(self.event, f'0x{self.event:X}')
+        events = _get_trigger_events()
+        display_flags, _ = _get_trigger_flag_tables()
+
+        event_str = events.get(self.event, f'0x{self.event:X}')
         if self.flags == 0:
             return event_str
 
         parts = [event_str]
         matched_bits = 0
-        for flags_mask, flags_value, short_name in self.FLAGS:
+        for flags_mask, flags_value, short_name in display_flags:
             if (self.flags & flags_mask) == flags_value:
                 parts.append(short_name)
                 matched_bits |= flags_mask
@@ -152,15 +208,17 @@ class Trigger:
             raise FileFormatError(
                 f'Invalid trigger format {value!r}, expected EVENT[,FLAGS1[,FLAGS2...]]')
 
+        events = _get_trigger_events()
+        _, parse_flags = _get_trigger_flag_tables()
+
         event_str = parts[0]
         flag_parts = parts[1:]
-        event_by_name = {v: k for k, v in cls.EVENTS.items()}
-        flags_by_name = {name: val for _mask, val, name in cls.FLAGS}
+        event_by_name = {v: k for k, v in events.items()}
         try:
             event = event_by_name[event_str] if event_str in event_by_name else int(event_str, 0)
             flags = 0
             for flag_part in flag_parts:
-                flags |= flags_by_name[flag_part] if flag_part in flags_by_name else int(flag_part, 0)
+                flags |= parse_flags[flag_part] if flag_part in parse_flags else int(flag_part, 0)
         except ValueError as err:
             raise FileFormatError(
                 f'Invalid trigger in {value!r}: event/flags must be names or integers') from err

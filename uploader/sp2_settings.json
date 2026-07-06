@@ -1,0 +1,155 @@
+{
+    "_comment": "This describes current firmware. Any changes to this file should be accompanied by changes in firmware code.",
+    "trigger_events": [
+        {
+            "group_name": "Input falling edge (connected to GND)",
+            "elements": {
+                "0x40": "FALL_A",
+                "0x41": "FALL_B",
+                "0x42": "FALL_C",
+                "0x43": "FALL_D"
+            }
+        },
+        {
+            "group_name": "Input rising edge (disconnected from GND)",
+            "elements": {
+                "0x44": "RAISE_A",
+                "0x45": "RAISE_B"
+            }
+        },
+        {
+            "group_name": "Internal events",
+            "elements": {
+                "0x48": "EVENT_0_POWER_UP",
+                "0x49": "EVENT_1",
+                "0x4A": "EVENT_2",
+                "0x4B": "EVENT_3",
+                "0x4C": "EVENT_4",
+                "0x4D": "EVENT_5",
+                "0x4E": "EVENT_6",
+                "0x4F": "EVENT_7"
+            }
+        },
+        {
+            "group_name": "Input level match on A/B/C/D",
+            "elements": {
+                "0x50": "LEVELS_ABCD_0000",
+                "0x51": "LEVELS_ABCD_0001",
+                "0x52": "LEVELS_ABCD_0010",
+                "0x53": "LEVELS_ABCD_0011",
+                "0x54": "LEVELS_ABCD_0100",
+                "0x55": "LEVELS_ABCD_0101",
+                "0x56": "LEVELS_ABCD_0110",
+                "0x57": "LEVELS_ABCD_0111",
+                "0x58": "LEVELS_ABCD_1000",
+                "0x59": "LEVELS_ABCD_1001",
+                "0x5A": "LEVELS_ABCD_1010",
+                "0x5B": "LEVELS_ABCD_1011",
+                "0x5C": "LEVELS_ABCD_1100",
+                "0x5D": "LEVELS_ABCD_1101",
+                "0x5E": "LEVELS_ABCD_1110",
+                "0x5F": "LEVELS_ABCD_1111"
+            }
+        }
+    ],
+    "trigger_flags": [
+        {
+            "short_name": "WHILE_ACTIVE",
+            "description": [
+                "If enabled, stop playback when triggering input disappears"
+            ],
+            "bit_start": 0,
+            "bit_length": 1,
+            "values": [
+                { "short": "OFF", "long": "Pulse/edge trigger plays till end" },
+                { "short": "ON", "long": "Playback active only while trigger stays active" }
+            ]
+        },
+        {
+            "short_name": "INTERRUPTABLE",
+            "description": [
+                "If enabled, interrupt current playback when a different input appears"
+            ],
+            "bit_start": 1,
+            "bit_length": 1,
+            "values": [
+                { "short": "OFF", "long": "Keep playing current track until it ends" },
+                { "short": "ON", "long": "Allow interruption by different input" }
+            ]
+        },
+        {
+            "short_name": "REPEAT",
+            "description": [
+                "How many times to play this track"
+            ],
+            "bit_start": 2,
+            "bit_length": 2,
+            "values": [
+                { "short": "X1", "long": "Do not repeat, play once" },
+                { "short": "X2", "long": "Repeat 2 times" },
+                { "short": "X5", "long": "Repeat 5 times" },
+                { "short": "FOREVER", "long": "Repeat until stopped" }
+            ]
+        },
+        {
+            "short_name": "VOLUME",
+            "description": [
+                "Decrease volume by shifting sample data"
+            ],
+            "bit_start": 4,
+            "bit_length": 2,
+            "values": [
+                { "short": "100PCT", "long": "No attenuation" },
+                { "short": "50PCT", "long": "Shift by 1 bit" },
+                { "short": "25PCT", "long": "Shift by 2 bits" },
+                { "short": "12PCT", "long": "Maximum attenuation" }
+            ]
+        },
+        {
+            "short_name": "PAUSE",
+            "description": [
+                "Wait before repeating and/or emitting completion event"
+            ],
+            "bit_start": 6,
+            "bit_length": 2,
+            "values": [
+                { "short": "NONE", "long": "No extra pause" },
+                { "short": "S_0_1", "long": "Insert 0.1s pause" },
+                { "short": "S_0_5", "long": "Insert 0.5s pause" },
+                { "short": "S_1_0", "long": "Insert 1.0s pause" }
+            ]
+        },
+        {
+            "short_name": "AUX_OUT",
+            "description": [
+                "Control AUX output while track is active"
+            ],
+            "bit_start": 8,
+            "bit_length": 2,
+            "values": [
+                { "short": "OFF", "long": "Do not drive AUX output" },
+                { "short": "CONTINUOUS", "long": "AUX active for whole playback" },
+                { "short": "PULSE_ONCE", "long": "Single pulse on track start" },
+                { "short": "BLINK", "long": "Blink AUX while track is active" }
+            ]
+        },
+        {
+            "short_name": "EMIT_EVENT_X",
+            "description": [
+                "Emit event after playback is done"
+            ],
+            "bit_start": 14,
+            "bit_length": 3,
+            "values": [
+                { "short": "EVENT_0", "long": "Emit EVENT_0 (same as power-up)" },
+                { "short": "EVENT_1", "long": "Emit EVENT_1" },
+                { "short": "EVENT_2", "long": "Emit EVENT_2" },
+                { "short": "EVENT_3", "long": "Emit EVENT_3" },
+                { "short": "EVENT_4", "long": "Emit EVENT_4" },
+                { "short": "EVENT_5", "long": "Emit EVENT_5" },
+                { "short": "EVENT_6", "long": "Emit EVENT_6" },
+                { "short": "EVENT_7", "long": "Emit EVENT_7" }
+            ]
+        }
+    ]
+}

@@ -55,8 +55,9 @@ Partitioning schema
      - Sample A,B,C,D - it must exactly match the trigger values
 - Trigger flags (up to 32 bits):
    - bit 0 - **WHILE_ACTIVE** - stop playing if input disappears (else, momentarily input pulse plays till end)
-   - bit 1..2 - **REPEAT** - play track multiple times (x1/x2/x5/forever)
-   - bit 3 - **VOLUME** - decrease volume to (0%, 12%, 25%, 50%) - shift data by 0..2 bits
-   - bit 4 - **PAUSE_05**  wait for 0.5 sec before repeating/emitting event
-   - bit 7..9 - **AUX_OUT** - activate AUX_OUT while track is playing (off / continuous / pulse once / blink)
-   - bit 14..17 - **EMIT_EVENT_X** - emit event 0..7 after playback is done
+   - bit 1 - **INTERRUPTABLE** - interrupt playing if a different input appears (else, keep playing until the end)
+   - bit 2..3 - **REPEAT** - play track multiple times (x1/x2/x5/forever)
+   - bit 4..5 - **VOLUME** - decrease volume to (0%, 12%, 25%, 50%) - shift data by 0..2 bits
+   - bit 6..7 - **PAUSE** - wait before repeating/emitting event (none, 0.1 sec, 0.5 sec, 1 sec)
+   - bit 8..9 - **AUX_OUT** - activate AUX_OUT while track is playing (off / continuous / pulse once / blink)
+   - bit 14..16 - **EMIT_EVENT_X** - emit event 0..7 after playback is done
