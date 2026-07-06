@@ -371,6 +371,25 @@ class MemoryContents:
         assert track.origin, f'Cannot render - origin not found for track {track}'
         return track.origin.data.ljust(track.size_with_padding(), b'\xff'), track.start
 
+    def debug_info(self) -> dict[str, Any]:
+        """Return a JSON-compatible representation of memory contents."""
+        tracks: dict[int, dict[str, Any]] = {}
+        for idx, track in enumerate(self.tracks):
+            tracks[idx + 1] = {
+                'name': track.name,
+                'start': track.start,
+                'size': track.size,
+                'compression': track.compression.name,
+                'duration_s': track.duration_s,
+                'triggers': [str(t) for t in track.triggers],
+            }
+
+        return {
+            'summary': self.summary,
+            'warnings': list(self.warnings),
+            'tracks': tracks,
+        }
+
     @classmethod
     def from_header(cls, data: bytes) -> "MemoryContents":
         """Parse existing header (or whole file)."""

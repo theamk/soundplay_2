@@ -26,6 +26,7 @@ Main user-accessible CLI.
 
 from typing import Optional
 import argparse
+import json
 import logging
 import os
 import re
@@ -117,10 +118,18 @@ class Uploader:
 
     def download_all(self, dest_dir: str, verify: bool) -> None:
         self.logger.info(f'Downloading remote contents to {dest_dir!a}')
+
         if not self.memory.tracks:
             self.logger.info('Nothing to do')
             return
+        # No need to write header info if there is no tracks.
+
         os.makedirs(dest_dir, exist_ok=True)
+        header_info_name = os.path.join(dest_dir, 'header_info.json')
+        with open(header_info_name, 'w', encoding='utf-8') as f:
+            json.dump(self.memory.debug_info(), f, indent=2)
+            f.write('\n')
+
         for track_num, track in enumerate(self.memory.tracks):
             outname = os.path.join(dest_dir, f'{track_num + 1}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
             outname += '.' + track.compression.name.lower()
@@ -256,6 +265,9 @@ def main() -> None:
         '--download-all', metavar='DIR',
         help='Before updating, download every track into specified DIR (will be created as needed)')
     extrasgroup.add_argument(
+        '--dump-json', action='store_true',
+        help='Print final memory/header state as JSON to stdout')
+    extrasgroup.add_argument(
         '--full-erase', action='store_true',
         help='Fully erase entire chip before updating (if not specified, will do quick-erase as needed)')
     extrasgroup.add_argument(
@@ -341,6 +353,9 @@ def main() -> None:
 
     if args.resume:
         uploader.resume()
+
+    if args.dump_json:
+        print(json.dumps(uploader.memory.debug_info(), indent=2))
 
     logging.info('Done')
 
