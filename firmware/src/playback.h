@@ -5,6 +5,8 @@
 
 // If 1, playback is active; if 0, it's finished.
 extern __data volatile uint8_t buff_enabled;
+// Decremented every 40Hz timer wrap while non-zero.
+extern __data volatile uint8_t pause_timer;
 
 // Call periodically in main loop to refill buffers
 void maybe_reload_buffers();

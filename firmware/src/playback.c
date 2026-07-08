@@ -26,12 +26,14 @@ __data volatile uint8_t buff_enabled = 0;
 __data volatile uint8_t  buff_total_samples_b1 = 0; // low byte
 __data volatile uint16_t buff_total_samples_b23 = 0; // next 2 bytes
 
+
 __data uint8_t track_mode; // 1=unsigned u8, 2=vox-adpcm (4 bits/sample)
 __data uint32_t track_end;
 __data uint32_t track_read_pos = 0; // flash reading position
 
 volatile __data uint8_t timer1 = 1;
 volatile __data uint8_t stat_timer = 0; // decreased @ 40Hz
+volatile __data uint8_t pause_timer = 0; // decreased @ 40Hz, only when non-zero
 volatile __data uint8_t overruns = 0;
 
 __data uint8_t aux_out_mode = AUX_OUT_OFF;
@@ -39,6 +41,12 @@ __data uint8_t aux_tick_counter = 0;
 
 INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 {
+  if (--timer1 == 0) {
+    timer1 = 200; // reload, every 40Hz
+    if (pause_timer) { pause_timer--; }
+    stat_timer--;
+  }
+
   if (!buff_enabled) {
     return;
   }
@@ -85,11 +93,8 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
     }
   }
 
-  if (--timer1 == 0) {
-    stat_timer--;
-    timer1 = 200; // reload, every 40Hz
-
-    if (buff_enabled) { LED = !LED; };
+  if (timer1 == 0) {
+    LED = !LED;
 
     if (aux_out_mode == AUX_OUT_PULSE_ONCE) {
       if (aux_tick_counter) {
@@ -103,7 +108,6 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
       aux_enable(aux_tick_counter < 4);
     }
   }
-
 }
 
 void maybe_reload_buffers() {

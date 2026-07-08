@@ -49,15 +49,15 @@ Partitioning schema
    - `0b0100_010x` - specific input (A=0 or B=1) going high
    - `0b0100_1000` - power-up / event 0 emitted
    - `0b0100_1xxx` - event X (1-7) emitted
-   - `0b0101_dcba` - match levels on ABCD inputs
+   - `0b0101_dcba` - match levels on ABCD inputs *NOT IMPLEMENTED*
      - Wait for known wakeup event (either A/B/C/D going low or A/B going high or power-up or end-of-song)
      - Wait for ~10mS
      - Sample A,B,C,D - it must exactly match the trigger values
 - Trigger flags (up to 32 bits):
-   - bit 0 - **WHILE_ACTIVE** - stop playing if input disappears (else, momentarily input pulse plays till end)
-   - bit 1 - **INTERRUPTABLE** - interrupt playing if a different input appears (else, keep playing until the end)
+   - bit 0 - **WHILE_ACTIVE** - stop playing if input disappears (else, momentarily input pulse plays till end) *NOT IMPLEMENTED*
+   - bit 1 - **INTERRUPTABLE** - interrupt playing if a different input appears (else, keep playing until the end) *NOT IMPLEMENTED*
    - bit 2..3 - **REPEAT** - play track multiple times (x1/x2/x5/forever)
-   - bit 4..5 - **VOLUME** - decrease volume to (0%, 12%, 25%, 50%) - shift data by 0..2 bits
+   - bit 4..5 - **VOLUME** - decrease volume to (0%, 12%, 25%, 50%) - shift data by 0..2 bits *NOT IMPLEMENTED*
    - bit 6..7 - **PAUSE** - wait before repeating/emitting event (none, 0.1 sec, 0.5 sec, 1 sec)
    - bit 8..9 - **AUX_OUT** - activate AUX_OUT while track is playing (off / continuous / pulse once / blink)
-   - bit 14..16 - **EMIT_EVENT_X** - emit event 0..7 after playback is done
+   - bit 14..16 - **EMIT_EVENT_X** - emit event 0..7 after playback is done *NOT IMPLEMENTED*
