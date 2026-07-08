@@ -34,9 +34,9 @@ import sys
 
 # Skip __pycache__ dir, our files are small
 sys.dont_write_bytecode = True
-from sp2_connection import BoardConnection, BoardError
-import sp2_audio
-from sp2_memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, Trigger
+from .connection import BoardConnection, BoardError
+from . import audio
+from .memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, Trigger
 
 
 class Uploader:
@@ -177,7 +177,7 @@ class Uploader:
         self.need_update = True
         self.need_update_tracks.clear()
 
-    def append_file(self, af: sp2_audio.AudioFile) -> None:
+    def append_file(self, af: audio.AudioFile) -> None:
         """
         Add a track to a current track list.
 
@@ -303,7 +303,7 @@ def main() -> None:
     )
 
     # Parse all inputs before connecting
-    inputs_af = [sp2_audio.read_one_file(name) for name in args.name]
+    inputs_af = [audio.read_one_file(name) for name in args.name]
 
     trigger_steps: list[tuple[int, tuple[Trigger, ...]]] = []
     for arg_string in (args.trigger or []):

@@ -23,7 +23,7 @@
 A low-level library (and a CLI) to talk to soundplay_2 board.
 
 This deals with raw data transfer, and does not know anything about actual meaning of
-EEPRPOM bytes - see sp2_memory.py for this.
+EEPRPOM bytes - see memory.py for this.
 
 The protocol is defined in firmware/src/serial_port.c
 """

@@ -21,7 +21,7 @@
 A low-level library (and a CLI) to process sounds for soundplay_2 board.
 
 This deals with audio formats. It does not know how to talk to board,
-see sp2_uploader.py for this.
+see uploader.py for this.
 
 The audio conversion is currenly implemented by shelling out to "sox".
 This seems to be the easiest on Linux systems. It is possible to change this

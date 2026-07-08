@@ -26,7 +26,7 @@ import json
 from pathlib import Path
 import struct
 
-import sp2_audio
+from . import audio
 
 EEPROM_PAGE_SIZE = 256
 HEADER_MIN_LEN = EEPROM_PAGE_SIZE
@@ -39,7 +39,7 @@ RECORD_TRIGGER_MIN = 0x40
 RECORD_TRIGGER_MAX = 0x7F
 
 TRACK_COMPRESSION_INVALID = 0
-TRACK_COMPRESSION_RAW8U = sp2_audio.Compression.RAW8U.value
+TRACK_COMPRESSION_RAW8U = audio.Compression.RAW8U.value
 TRACK_COMPRESSION_ADPCM = 2
 
 
@@ -55,7 +55,7 @@ class HeaderTooLarge(FileFormatError):
 @functools.cache
 def get_settings_json() -> dict[str, Any]:
     """Load uploader settings from JSON and cache parsed result."""
-    settings_path = Path(__file__).with_name('sp2_settings.json')
+    settings_path = Path(__file__).with_name('settings.json')
     try:
         with open(settings_path, 'r', encoding='utf-8') as f:
             data = cast(dict[str, Any], json.load(f))
@@ -149,16 +149,16 @@ def _vle_encode(val: int) -> bytes:
     return bytes(out)
 
 
-def _track_type_for_compression(compression: sp2_audio.Compression) -> int:
-    if compression == sp2_audio.Compression.RAW8U:
+def _track_type_for_compression(compression: audio.Compression) -> int:
+    if compression == audio.Compression.RAW8U:
         return RECORD_TRACK_MIN | TRACK_COMPRESSION_RAW8U
     raise FileFormatError(f'Unsupported compression for track record: {compression!r}')
 
 
-def _compression_for_track_type(track_type: int) -> sp2_audio.Compression:
+def _compression_for_track_type(track_type: int) -> audio.Compression:
     compression = track_type & 0x03
     if compression == TRACK_COMPRESSION_RAW8U:
-        return sp2_audio.Compression.RAW8U
+        return audio.Compression.RAW8U
     if compression == TRACK_COMPRESSION_ADPCM:
         raise FileFormatError('ADPCM track is not supported by uploader yet')
     if compression == TRACK_COMPRESSION_INVALID:
@@ -246,10 +246,10 @@ class MemoryTrackEntry:
     name: str = ''
 
     # Pointer to full contents, if available
-    origin: Optional[sp2_audio.AudioFile] = None
+    origin: Optional[audio.AudioFile] = None
 
     @property
-    def compression(self) -> sp2_audio.Compression:
+    def compression(self) -> audio.Compression:
         return _compression_for_track_type(self.track_type)
 
     def size_with_padding(self) -> int:
@@ -258,7 +258,7 @@ class MemoryTrackEntry:
 
     @property
     def duration_s(self) -> float:
-        return sp2_audio.calculate_duration_s(self.size, self.compression)
+        return audio.calculate_duration_s(self.size, self.compression)
 
     def __str__(self) -> str:
         trig = ', triggers: ' + ', '.join(str(t) for t in self.triggers) if self.triggers else ''
@@ -314,7 +314,7 @@ class MemoryContents:
 
     def with_track(
             self,
-            audio: sp2_audio.AudioFile,
+            audio_file: audio.AudioFile,
             triggers: Iterable[Trigger] = (),
             header_size: int = HEADER_MIN_LEN,
         ) -> tuple["MemoryContents", int]:
@@ -344,12 +344,12 @@ class MemoryContents:
         if not trigger_tuple:
             trigger_tuple = (Trigger(event=_default_trigger_event(track_idx), flags=0),)
         new_track = MemoryTrackEntry(
-            track_type=_track_type_for_compression(audio.compression),
+            track_type=_track_type_for_compression(audio_file.compression),
             start=start,
-            size=len(audio.data),
+            size=len(audio_file.data),
             triggers=trigger_tuple,
-            name=audio.name,
-            origin=audio,
+            name=audio_file.name,
+            origin=audio_file,
         )
         tracks = list(self.tracks) + [new_track]
 
