@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run --script
 # Copyright (C) 2025 theamk
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -236,7 +235,7 @@ class Uploader:
         self.fetch_state()
 
 
-def main() -> None:
+def _unwrapped_main() -> None:
     parser = argparse.ArgumentParser(
         usage="Upload or change content on the attached soundplay_2 device.\n\n"
         "If filename is specified, will replace/append to the chip ")
@@ -360,9 +359,9 @@ def main() -> None:
     logging.info('Done')
 
 
-if __name__ == '__main__':
+def main() -> None:
     try:
-        main()
+        _unwrapped_main()
     except (BoardError, FileFormatError) as e:
         logging.error('Program failed, exiting')   # provide timestamp
         raise SystemExit(f'Fatal {type(e).__name__}: {e}') from None

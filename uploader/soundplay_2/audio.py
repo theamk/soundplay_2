@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run --script
 # Copyright (C) 2025 theamk
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -12,11 +11,6 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-# ]
-# ///
 """
 A low-level library (and a CLI) to process sounds for soundplay_2 board.
 
@@ -159,7 +153,7 @@ def play_data_locally(af: AudioFile) -> None:
         raise AudioError(f'Local playback failed ({result.returncode})')
 
 
-def main() -> None:
+def _unwrapped_main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('name', nargs=1,
                         help='Input filename')
@@ -192,8 +186,8 @@ def main() -> None:
         sys.stdout.buffer.write(af.data)
 
 
-if __name__ == '__main__':
+def main() -> None:
     try:
-        main()
+        _unwrapped_main()
     except AudioError as err:
         sys.exit(f'FATAL AudioError: {err}')
