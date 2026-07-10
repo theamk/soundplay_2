@@ -448,11 +448,11 @@ def _unwrapped_main() -> None:
     actgroup = parser.add_argument_group('Actions (multiple are OK)')
     actgroup.add_argument('--info', action='store_true',
                           help='Read remote info, print to stdout as JSON')
-    actgroup.add_argument('--download-raw', metavar='NAME.sp2raw',
+    actgroup.add_argument('--download-raw', metavar='NAME.sp2mem',
                           help='Read remote flash contents, store as .raw file with given name')
     actgroup.add_argument('--erase', action='store_true',
                           help='Erase entire chip')
-    actgroup.add_argument('--upload-raw', metavar='NAME.sp2raw',
+    actgroup.add_argument('--upload-raw', metavar='NAME.sp2mem',
                           help='Upload given file to flash (default if filename is given)')
     actgroup.add_argument('--remote-crc', action='store_true',
                           help='Calculate CRC of remote area')

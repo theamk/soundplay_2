@@ -52,6 +52,10 @@ class HeaderTooLarge(FileFormatError):
     """Header is too large and would overlap first data track."""
 
 
+class TrackOriginMissing(FileFormatError):
+    """Exception raised when a track has no origin data and cannot be rendered."""
+
+
 @functools.cache
 def get_settings_json() -> dict[str, Any]:
     """Load uploader settings from JSON and cache parsed result."""
@@ -312,6 +316,12 @@ class MemoryContents:
                 f'expected {HEADER_MIN_LEN} or {HEADER_MAX_LEN}')
         return header_len
 
+    def used_bytes(self) -> int:
+        """Return total used bytes including header and padded track payloads."""
+        if not self.tracks:
+            return HEADER_MIN_LEN
+        return max(track.start + track.size_with_padding() for track in self.tracks)
+
     def with_track(
             self,
             audio_file: audio.AudioFile,
@@ -414,7 +424,8 @@ class MemoryContents:
         data = self.render_header()
         for track in sorted(self.tracks, key=lambda x: x.start):
             assert len(data) <= track.start, f'Intersecting track: have {len(data)}, want to add {track!a}'
-            assert track.origin, f'Cannot render: track has no origin: {track!a}'
+            if not track.origin:
+                raise TrackOriginMissing(f'Cannot render: track has no origin: {track!a}')
             data = data.ljust(track.start, b'\xff')
             data += track.origin.data.ljust(track.size_with_padding(), b'\xff')
         return data
@@ -447,6 +458,38 @@ class MemoryContents:
             'warnings': list(self.warnings),
             'tracks': tracks,
         }
+
+    @classmethod
+    def from_raw(cls, data: bytes) -> "MemoryContents":
+        """Parse full raw image, load header and all tracks with origin data set."""
+        # Parse header first
+        memory = cls.from_header(data)
+        if not memory.tracks:
+            return memory
+
+        # Try to load track data from raw image and set origin
+        updated_tracks = []
+        extra_warnings = list(memory.warnings)
+        for track in memory.tracks:
+            track_end = track.start + track.size
+            if track_end > len(data):
+                # Track data is incomplete
+                extra_warnings.append(
+                    f'Track {track.name!r} truncated: expected {track.size} bytes at offset {track.start}, '
+                    f'but only {max(0, len(data) - track.start)} bytes available'
+                )
+                updated_tracks.append(track)
+                continue
+            track_data = data[track.start:track_end]
+            audio_file = audio.AudioFile(
+                name=track.name,
+                data=track_data,
+                compression=track.compression,
+            )
+            updated_track = dataclasses.replace(track, origin=audio_file)
+            updated_tracks.append(updated_track)
+
+        return cls.from_tracks(updated_tracks, extra_warnings=extra_warnings)
 
     @classmethod
     def from_header(cls, data: bytes) -> "MemoryContents":

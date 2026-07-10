@@ -29,39 +29,25 @@ import json
 import logging
 import os
 import re
-import sys
 
-# Skip __pycache__ dir, our files are small
-sys.dont_write_bytecode = True
 from .connection import BoardConnection, BoardError
 from . import audio
-from .memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, Trigger
+from .memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, TrackOriginMissing, Trigger
 
 
 class Uploader:
     """A high-level class for generic uploader operations"""
-    def __init__(self, serial_port: Optional[str] = None, raw_file: Optional[str] = None):
-
-        self._conn = None
-        self._raw_file = raw_file
+    def __init__(self, memory: Optional[MemoryContents] = None):
         self.logger = logging.getLogger('uploader')
-        self.memory = MemoryContents()
+        self.memory = memory if memory is not None else MemoryContents()
         # If true, need to update header
         self.need_update = False
         # If true, need to send new tracks (if non-empty, we guarantee self.need_update is set too)
         self.need_update_tracks: list[int] = []
 
-        if raw_file:
-            assert not serial_port, 'Only one of serial_port and raw_file can be used'
-        else:
-            self._conn = BoardConnection(port=serial_port)
-            self._conn.enter_loader()
-
-        self.fetch_state()
-
-    def fetch_state(self) -> None:
+    def fetch_state(self, conn: BoardConnection) -> None:
         """
-        Fetch the state from the device (or file) and replace self.memory with it.
+        Fetch the state from the device and replace self.memory with it.
         Clears pending changes.
         """
         if self.need_update:
@@ -69,18 +55,24 @@ class Uploader:
         self.logger.info('Reading headers from device')
         # Always read full header window (512 bytes) for forward compatibility.
         header_read_size = HEADER_MAX_LEN
-        if self._conn:
-            data = self._conn.download_data_block(size=header_read_size, offset=0)
-        else:
-            assert self._raw_file
-            try:
-                with open(self._raw_file, 'rb') as f:
-                    data = f.read(header_read_size)
-            except FileNotFoundError:
-                data = b''
+        data = conn.download_data_block(size=header_read_size, offset=0)
 
         self.memory = MemoryContents.from_header(data)
         # Clear any pending updates
+        self.need_update = False
+        self.need_update_tracks.clear()
+
+    def read_mem(self, filename: str) -> None:
+        """Read memory snapshot from .sp2mem file."""
+        try:
+            with open(filename, 'rb') as f:
+                data = f.read()
+        except FileNotFoundError:
+            data = b''
+        except OSError as err:
+            raise FileFormatError(f'Cannot read memory file {filename!r}: {err}') from err
+
+        self.memory = MemoryContents.from_header(data[:HEADER_MAX_LEN])
         self.need_update = False
         self.need_update_tracks.clear()
         self.show_state()
@@ -99,7 +91,7 @@ class Uploader:
         for s in self.memory.warnings:
             self.logger.info(f'| Warning: {s}')
 
-    def resume(self) -> None:
+    def resume(self, conn: BoardConnection) -> None:
         """
         Exit loader and start playback, if any.
 
@@ -110,12 +102,9 @@ class Uploader:
             # If we had pending changes, we won't have any change to apply it anymore
             self.logger.warning('Discarding pending changes (due to resume())')
 
-        if self._conn:
-            self._conn.quit()
-        else:
-            logging.info('Ignoring "resume" command on raw file')
+        conn.quit()
 
-    def download_all(self, dest_dir: str, verify: bool) -> None:
+    def download_all(self, conn: BoardConnection, dest_dir: str, verify: bool) -> None:
         self.logger.info(f'Downloading remote contents to {dest_dir!a}')
 
         if not self.memory.tracks:
@@ -133,36 +122,55 @@ class Uploader:
             outname = os.path.join(dest_dir, f'{track_num + 1}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
             outname += '.' + track.compression.name.lower()
 
-            if self._conn:
-                data = self._conn.download(size=track.size, offset=track.start, verify=verify)
-            else:
-                assert self._raw_file
-                with open(self._raw_file, 'rb') as f:
-                    f.seek(track.start)
-                    data = f.read(track.size)
-                assert len(data) == track.size, f'File truncated: {track.size=}, {len(data)=}'
+            data = conn.download(size=track.size, offset=track.start, verify=verify)
 
             self.logger.info(f'Writing {len(data)} bytes to {outname!a}')
             with open(outname, 'wb') as f:
                 f.write(data)
 
-    def full_erase(self, *, verify: bool = False) -> None:
+    def full_erase(self, conn: BoardConnection, *, verify: bool = False) -> None:
         """Execute full erase on the chip.
         This takes some time, but leaves no trace of previous data.
 
         This is executed immediately, and any unapplied changes are discarded.
         """
-        if self._conn:
-            self.logger.info('Erasing entire chip content')
-            self._conn.erase(verify=verify)
-        else:
-            assert self._raw_file
-            self.logger.info(f'Deleting: {self._raw_file}')
-            try:
-                os.unlink(self._raw_file)
-            except FileNotFoundError:
-                pass
-        self.fetch_state()
+        self.logger.info('Erasing entire chip content')
+        conn.erase(verify=verify)
+        self.fetch_state(conn)
+
+    def snapshot_raw(
+        self,
+        conn: BoardConnection,
+        *,
+        size: Optional[int] = None,
+        verify: bool = False,
+    ) -> bytes:
+        """Return a raw memory snapshot of current source."""
+        if size is None:
+            size = self.memory.used_bytes()
+        return conn.download(size=size, offset=0, verify=verify)
+
+    def write_mem(self, filename: str, conn: Optional[BoardConnection] = None, *, verify: bool = False) -> None:
+        """Write .sp2mem file from current source.
+        First tries to render() current memory with origins.
+        If origins are missing, attempts to download from connection.
+        """
+        try:
+            data = self.memory.render()
+        except TrackOriginMissing:
+            if conn is None:
+                raise FileFormatError(
+                    'Cannot write memory: track origins are missing and no board connection to download from'
+                ) from None
+            self.logger.info('Track origins missing, downloading from board')
+            data = self.snapshot_raw(conn, verify=verify)
+
+        try:
+            with open(filename, 'wb') as f:
+                f.write(data)
+        except OSError as err:
+            raise FileFormatError(f'Cannot write memory file {filename!r}: {err}') from err
+        self.logger.info('Wrote %d bytes to %r', len(data), filename)
 
     def clear_tracks(self) -> None:
         """
@@ -197,28 +205,24 @@ class Uploader:
         else:
             self.logger.info(f'Triggers for track {track_num + 1} were already set')
 
-    def _send_block(self, data: bytes, offset: int, *, verify: bool = False) -> None:
-        if self._conn:
-            end = offset + len(data)
-            assert self._conn.props
-            eeprom_size = self._conn.props.eeprom_size_kb * 1024
-            if end > eeprom_size:
-                raise BoardError(
-                    'Cannot upload: out of space. '
-                    f'Device has {eeprom_size/1024.0:.1f}KB, need {end/1024.0:.1f}KB')
-            self._conn.upload(data=data, offset=offset, verify=verify)
-        else:
-            assert self._raw_file
-            self.logger.info(f'Writing {len(data)} bytes to {self._raw_file!a}')
-            # Create file if needed (and close it - according to docs, 'a' can ignore seek "on some Unix systems")
-            open(self._raw_file, 'ab').close()  # pylint: disable=consider-using-with
+    def _send_block(
+        self,
+        conn: BoardConnection,
+        data: bytes,
+        offset: int,
+        *,
+        verify: bool = False,
+    ) -> None:
+        end = offset + len(data)
+        assert conn.props
+        eeprom_size = conn.props.eeprom_size_kb * 1024
+        if end > eeprom_size:
+            raise BoardError(
+                'Cannot upload: out of space. '
+                f'Device has {eeprom_size/1024.0:.1f}KB, need {end/1024.0:.1f}KB')
+        conn.upload(data=data, offset=offset, verify=verify)
 
-            with open(self._raw_file, 'r+b') as f:
-                f.seek(offset)
-                assert f.tell() == offset
-                f.write(data)
-
-    def apply_changes(self, verify: bool) -> None:
+    def apply_changes(self, conn: BoardConnection, verify: bool) -> None:
         if not self.need_update:
             self.logger.info('No changes to apply')
             return
@@ -226,13 +230,13 @@ class Uploader:
         for num in self.need_update_tracks:
             self.logger.info(f'Writing track {num + 1}')
             data, offset = self.memory.render_track(num)
-            self._send_block(data, offset=offset, verify=verify)
+            self._send_block(conn, data, offset=offset, verify=verify)
 
         self.logger.info('Writing header')
-        self._send_block(self.memory.render_header(), offset=0, verify=verify)
+        self._send_block(conn, self.memory.render_header(), offset=0, verify=verify)
 
         self.need_update = False
-        self.fetch_state()
+        self.fetch_state(conn)
 
 
 def _unwrapped_main() -> None:
@@ -248,8 +252,8 @@ def _unwrapped_main() -> None:
                           help='Auto-detect serial port (default)')
     srcgroup.add_argument('-P', '--serial-port',
                           help='Serial port name, default autodetect')
-    srcgroup.add_argument('--file', metavar='NAME.sp2raw',
-                          help='Read/write from raw file, do not connect to serial')
+    srcgroup.add_argument('--none', action='store_true',
+                          help='Do not connect to board; ignore board-related operations')
 
     actgroup = parser.add_argument_group('Action').add_mutually_exclusive_group()
     actgroup.add_argument('--info', action='store_true',
@@ -260,6 +264,9 @@ def _unwrapped_main() -> None:
                           help='Append given files as tracks to flash')
 
     extrasgroup = parser.add_argument_group('Additional actions')
+    extrasgroup.add_argument(
+        '-R', '--read-mem', metavar='NAME.sp2mem',
+        help='Load memory header state from snapshot file before applying other operations')
     extrasgroup.add_argument(
         '--download-all', metavar='DIR',
         help='Before updating, download every track into specified DIR (will be created as needed)')
@@ -279,6 +286,9 @@ def _unwrapped_main() -> None:
                'EVENT may be a name (FALL_A..FALL_D) or integer; flags are optional and may be names '
                '(for example REPEAT_X2, REPEAT_X5) and/or integers. '
                'Multiple --trigger options may be provided.')
+    extrasgroup.add_argument(
+        '--write-mem', metavar='NAME.sp2mem',
+        help='Instead of uploading to device, write new memory contents to file')
     extrasgroup.add_argument(
         '-r', '--resume', '--play', action='store_true',
         help='Quit loader after operation done, start playing sounds')
@@ -323,17 +333,33 @@ def _unwrapped_main() -> None:
                 f'Could not parse --trigger value {arg_group!a}, expected '
                 'TRACK=EVENT[,FLAGS...] [EVENT[,FLAGS...]]...')
 
-    # Open port (or read file)
-    uploader = Uploader(serial_port=args.serial_port, raw_file=args.file)
+    conn: Optional[BoardConnection] = None
+    if not args.none:
+        conn = BoardConnection(port=args.serial_port)
+        conn.enter_loader()
+
+    uploader = Uploader()
+    if args.read_mem:
+        uploader.read_mem(args.read_mem)
+    elif conn is not None:
+        uploader.fetch_state(conn)
+    else:
+        logging.info('No board connection and no --read-mem provided, starting from empty memory state')
+    uploader.show_state()
 
     if args.download_all:
-        uploader.download_all(dest_dir=args.download_all, verify=args.verify)
+        if conn is not None:
+            uploader.download_all(conn, dest_dir=args.download_all, verify=args.verify)
+        else:
+            logging.info('Ignoring --download-all without board connection')
 
     if args.full_erase:
         if args.dry_run:
             uploader.clear_tracks()
+        elif conn is not None:
+            uploader.full_erase(conn, verify=args.verify)
         else:
-            uploader.full_erase(verify=args.verify)
+            logging.info('Ignoring --full-erase without board connection')
     elif args.replace or (inputs_af and not args.append):
         uploader.clear_tracks()
 
@@ -341,17 +367,25 @@ def _unwrapped_main() -> None:
         uploader.append_file(af)
     for num, triggers in trigger_steps:
         uploader.set_triggers(num, triggers)
-    if inputs_af:
+    if uploader.need_update:
         uploader.show_state()
 
-    if not args.dry_run:
-        uploader.apply_changes(verify=args.verify)
+    if args.write_mem:
+        uploader.write_mem(args.write_mem, conn, verify=args.verify)
+    elif not args.dry_run:
+        if conn is not None:
+            uploader.apply_changes(conn, verify=args.verify)
+        elif uploader.need_update:
+            logging.info('Ignoring pending changes: no board connection and no --write-mem')
     else:
         if uploader.need_update:
             uploader.logger.info('Not applying changes - dry-run mode')
 
     if args.resume:
-        uploader.resume()
+        if conn is not None:
+            uploader.resume(conn)
+        else:
+            logging.info('Ignoring --resume without board connection')
 
     if args.dump_json:
         print(json.dumps(uploader.memory.debug_info(), indent=2))
