@@ -17,6 +17,7 @@ helptest:
 	cd /tmp && $(CURDIR)/sp2_audio.py --help >/dev/null
 	cd /tmp && $(CURDIR)/sp2_connection.py --help >/dev/null
 	cd /tmp && $(CURDIR)/sp2_uploader.py --help >/dev/null
+	cd /tmp && $(CURDIR)/sp2_gui.py --help >/dev/null
 
 clean:
 	rm -rf *~ .*~ __pycache__ .venv .mypy_cache .pytest_cache

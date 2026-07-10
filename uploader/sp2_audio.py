@@ -12,6 +12,10 @@
 
 """Launcher for soundplay_2.audio."""
 
+# Skip __pycache__ dir, our files are small
+import sys
+sys.dont_write_bytecode = True
+
 from soundplay_2.audio import main
 
 
