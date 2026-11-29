@@ -13,7 +13,9 @@ from collections.abc import Sequence
 from contextlib import suppress
 import logging
 from pathlib import Path
+import queue
 import signal
+import threading
 import traceback
 import types
 import tkinter as tk
@@ -31,18 +33,42 @@ from .uploader import BoardChanged, Uploader
 class _TextLogHandler(logging.Handler):  # pylint: disable=too-few-public-methods
     """Forward logging records to a Tk text widget."""
 
+    POLL_MS = 100
+
     def __init__(self, text_widget: tk.Text) -> None:
         super().__init__()
         self._text = text_widget
+        # Messages from other threads: Tk widgets may only be used from GUI thread
+        self._pending: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self._text.after(self.POLL_MS, self._poll)
+
+    def _append(self, message: str) -> None:
+        self._text.insert(tk.END, message + "\n")
+        self._text.see(tk.END)
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                message = self._pending.get_nowait()
+            except queue.Empty:
+                return
+            self._append(message)
+
+    def _poll(self) -> None:
+        self._drain()
+        if self._text.winfo_exists():
+            self._text.after(self.POLL_MS, self._poll)
 
     def emit(self, record: logging.LogRecord) -> None:
         message = self.format(record)
-
-        def append() -> None:
-            self._text.insert(tk.END, message + "\n")
-            self._text.see(tk.END)
-
-        self._text.after(0, append)
+        if threading.current_thread() is not threading.main_thread():
+            self._pending.put(message)
+            return
+        # Board operations run in GUI thread and block the event loop, so show the message
+        # right away (and redraw), instead of after the whole operation is done.
+        self._drain()  # Keep order
+        self._append(message)
+        self._text.update_idletasks()
 
 
 # Preferred fonts, first available is used. Only takes effect if Tk is built with Xft support.

@@ -490,6 +490,24 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertEqual(showerror.call_args.args[0], 'Resume failed')
         self.assertIsNone(self.gui._conn)  # pylint: disable=protected-access
 
+    def test_log_shown_immediately(self) -> None:
+        """Messages logged during long operations (which block event loop) show up right away"""
+        logger = logging.getLogger('soundplay_2.test')
+        logger.info('First message')
+        # No event loop iteration in between
+        self.assertIn('First message', self.gui.log_text.get('1.0', 'end'))
+
+        # From other threads, message is added later by GUI thread
+        thread = threading.Thread(target=lambda: logger.info('From thread'))
+        thread.start()
+        thread.join()
+        self.assertNotIn('From thread', self.gui.log_text.get('1.0', 'end'))
+        deadline = time.monotonic() + 2
+        while 'From thread' not in self.gui.log_text.get('1.0', 'end') and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertIn('From thread', self.gui.log_text.get('1.0', 'end'))
+
     def test_unsaved_initial(self) -> None:
         # Loading a file into empty buffer is not an unsaved change
         self.assertFalse(self.unsaved)

@@ -126,6 +126,25 @@ class BoardProps:
     others: Dict[str, str]
 
 
+# Log progress of long operations every this many bytes
+PROGRESS_INTERVAL = 4096
+
+
+class _Progress:  # pylint: disable=too-few-public-methods
+    """Log a line every PROGRESS_INTERVAL bytes. Completion is not logged: callers log their own summary."""
+
+    def __init__(self, logger: logging.Logger, what: str, total: int) -> None:
+        self._logger = logger
+        self._what = what
+        self._total = total
+        self._next = PROGRESS_INTERVAL
+
+    def update(self, done: int) -> None:
+        if self._next <= done < self._total:
+            self._logger.info(f'{self._what}: {done}/{self._total} bytes ({done * 100 // self._total}%)')
+            self._next = (done // PROGRESS_INTERVAL + 1) * PROGRESS_INTERVAL
+
+
 @contextlib.contextmanager
 def _serial_errors() -> Iterator[None]:
     """Convert serial port errors (e.g. USB adapter unplugged) to BoardError"""
@@ -380,10 +399,11 @@ class BoardConnection:
 
         t0 = time.time()
         data = b''
+        progress = _Progress(self.logger, 'Downloading', size)
         while len(data) < size:
             # Download in smaller blocks so we can get CRC checks more frequently
             data += self.download_data_block(size=min(1024, size - len(data)), offset=offset + len(data))
-            # TODO print progress here
+            progress.update(len(data))
         dt = time.time() - t0
         file_crc = crc16_mcrf(data)
         data_nonempty = data.rstrip(b'\xff')
@@ -403,6 +423,7 @@ class BoardConnection:
         self.logger.info(f'Calculating CRC of {size} bytes at offset 0x{offset:X}')
         todo, pos = size, offset
         t0 = time.time()
+        progress = _Progress(self.logger, 'Calculating CRC', size)
         while todo > 0:
             step = min(todo, 256)
             if crc is None:
@@ -410,9 +431,9 @@ class BoardConnection:
             else:
                 crc = self.send_command(CMD_CALC_CRC_INC, size=step, offset=pos,
                                         extra_data=struct.pack('<H', crc))
-            # TODO progress report
             todo -= step
             pos += step
+            progress.update(size - todo)
 
         if crc is None:  # Special-case zero-byte CRC
             crc = self.send_command(CMD_CALC_CRC, size=0, offset=offset)
@@ -439,6 +460,7 @@ class BoardConnection:
         t0 = time.time()
         uploaded = 0
         assert (offset % self.props.eeprom_page) == 0, f'unaligned writes (at {offset}) not supported'
+        progress = _Progress(logger, 'Uploading', size)
         while uploaded < size:
             # Upload in required blocks
             block_len = min(size - uploaded, self.props.eeprom_page)
@@ -446,7 +468,7 @@ class BoardConnection:
                               extra_data=data[uploaded:uploaded + block_len])
 
             uploaded += block_len
-            # TODO print progress here
+            progress.update(uploaded)
 
         dt = time.time() - t0
         logger.info(f'Uploaded {size} bytes in {dt:.2f} sec ({size/1024.0/dt:.1f} KB/sec)')
@@ -472,12 +494,13 @@ class BoardConnection:
 
         t0 = time.time()
         todo, pos = size, offset
+        progress = _Progress(self.logger, 'Erasing', size)
         while todo > 0:
             step = min(todo, self.props.eeprom_page)
             self.send_command(CMD_ERASE, size=step, offset=pos)
-            # TODO progress report
             todo -= step
             pos += step
+            progress.update(size - todo)
 
         # Give EEPROM time to finish writing, in case there are more commands
         self.send_command(CMD_WRITE_END, size=0, offset=0)

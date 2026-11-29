@@ -22,7 +22,7 @@ import struct
 from typing import Optional
 
 from soundplay_2.connection import (
-    CMD_ERASE, CMD_PING, CMD_QUIT, CMD_READ_MEM, CMD_WRITE_END, CMD_WRITE_MEM, UNLOCK_DONE_TOKEN, UNLOCK_TOKEN,
+    CMD_CALC_CRC, CMD_CALC_CRC_INC, CMD_ERASE, CMD_PING, CMD_QUIT, CMD_READ_MEM, CMD_WRITE_END, CMD_WRITE_MEM, UNLOCK_DONE_TOKEN, UNLOCK_TOKEN,
     crc16_mcrf,
 )
 
@@ -113,7 +113,7 @@ class FakeSerial:  # pylint: disable=too-many-instance-attributes
                 del self._tx[:10]
                 self._respond(err=4)  # BAD_MAGIC
                 continue
-            extra_len = size + 2 if command == CMD_WRITE_MEM else 0
+            extra_len = {CMD_WRITE_MEM: size + 2, CMD_CALC_CRC_INC: 2 + 2}.get(command, 0)
             if len(self._tx) < 10 + extra_len:
                 return  # Wait for more data
             extra = bytes(self._tx[10:10 + extra_len])
@@ -141,6 +141,11 @@ class FakeSerial:  # pylint: disable=too-many-instance-attributes
             elif command == CMD_ERASE:
                 self.mem[offset:offset + size] = b'\xff' * size
                 self._respond()
+            elif command == CMD_CALC_CRC:
+                self._respond(val=crc16_mcrf(bytes(self.mem[offset:offset + size])))
+            elif command == CMD_CALC_CRC_INC:
+                start, = struct.unpack('<H', extra[:2])
+                self._respond(val=crc16_mcrf(bytes(self.mem[offset:offset + size]), start))
             elif command == CMD_WRITE_END:
                 self._respond()
             else:

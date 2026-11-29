@@ -54,8 +54,40 @@ class TestBoardConnection(unittest.TestCase):
         self.assertEqual(conn.download_data_block(size=4, offset=0), b'test')
         conn.upload(data=b'\x42' * 256, offset=256)
         self.assertEqual(self.port.mem[256:512], b'\x42' * 256)
+        # Verification uses remote CRC calculation
+        conn.upload(data=bytes(range(256)) * 20, offset=1024, verify=True)
+        self.assertEqual(conn.download(size=5120, offset=1024, verify=True), bytes(range(256)) * 20)
         conn.close()
         self.assertTrue(self.port.closed)
+
+    def test_progress(self) -> None:
+        """Long operations log progress every 4KB (completion is logged separately)"""
+        conn = self.connect()
+        cases = [
+            ('Uploading', lambda: conn.upload(data=b'\x42' * 10000, offset=256)),
+            ('Downloading', lambda: conn.download(size=9000, offset=0)),
+            ('Erasing', lambda: conn.erase(size=8448, offset=0)),
+            ('Calculating CRC', lambda: conn.remote_crc_calc(size=12288, offset=0)),
+        ]
+        expected = {
+            'Uploading': ['4096/10000 bytes (40%)', '8192/10000 bytes (81%)'],
+            'Downloading': ['4096/9000 bytes (45%)', '8192/9000 bytes (91%)'],
+            'Erasing': ['4096/8448 bytes (48%)', '8192/8448 bytes (96%)'],
+            'Calculating CRC': ['4096/12288 bytes (33%)', '8192/12288 bytes (66%)'],
+        }
+        for what, action in cases:
+            with self.subTest(what):
+                with self.assertLogs('board', 'INFO') as logs:
+                    action()
+                lines = [line.split(f'{what}: ', 1)[1] for line in logs.output if f'{what}: ' in line]
+                self.assertEqual(lines, expected[what])
+
+    def test_progress_short(self) -> None:
+        """Short operations (less than 4KB) do not log progress"""
+        conn = self.connect()
+        with self.assertLogs('board', 'INFO') as logs:
+            conn.upload(data=b'\x42' * 4096, offset=256)
+        self.assertEqual([line for line in logs.output if 'bytes (' in line], [])
 
     def test_board_off_during_command(self) -> None:
         """Board turned off after connecting: command fails quickly, without retrying forever"""
