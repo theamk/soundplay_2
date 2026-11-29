@@ -21,7 +21,11 @@ Run from uploader/ directory with "make tests".
 """
 
 import logging
+import os
 from pathlib import Path
+import signal
+import threading
+import time
 import tempfile
 import tkinter as tk
 from typing import Any, Optional
@@ -745,6 +749,32 @@ class TestGuiBoardFailure(unittest.TestCase):
         self.assertIn('Board contents changed', showerror.call_args.args[1])
         self.assertIsNotNone(self.gui._conn)  # pylint: disable=protected-access
         self.assertEqual(self.opens, 1)
+
+
+
+class TestGuiSigint(unittest.TestCase):
+
+    def test_ctrl_c_without_gui_events(self) -> None:
+        """Ctrl-C stops main loop even if there are no GUI events (e.g. mouse is not moving)"""
+        root = _make_root()
+        if root is None:
+            self.skipTest('No display available')
+        self.addCleanup(root.destroy)
+        old_handler = signal.getsignal(signal.SIGINT)
+        self.addCleanup(signal.signal, signal.SIGINT, old_handler)
+
+        interrupted = gui._install_sigint_handler(root)  # pylint: disable=protected-access
+        # Fallback, so the test fails instead of hanging
+        root.after(3000, root.quit)
+        threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+        t0 = time.monotonic()
+        root.mainloop()
+        elapsed = time.monotonic() - t0
+
+        self.assertEqual(interrupted, [True])
+        self.assertLess(elapsed, 1.5)
+        # Second Ctrl-C would kill the program
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.SIG_DFL)
 
 
 if __name__ == '__main__':

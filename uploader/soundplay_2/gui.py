@@ -12,8 +12,9 @@ import argparse
 from contextlib import suppress
 import logging
 from pathlib import Path
+import signal
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import audio
 from .connection import BoardConnection, BoardError
@@ -45,6 +46,43 @@ class _TextLogHandler(logging.Handler):  # pylint: disable=too-few-public-method
         self._text.after(0, append)
 
 
+# Preferred fonts, first available is used. Only takes effect if Tk is built with Xft support.
+UI_FONT_FAMILIES = ("Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans")
+MONO_FONT_FAMILIES = ("Ubuntu Mono", "DejaVu Sans Mono", "Noto Mono", "Liberation Mono")
+UI_FONT_SIZE = 10
+
+
+def setup_style(root: tk.Tk) -> str | None:
+    """
+    Pick theme and fonts. Uses built-in "clam" theme, so no extra dependencies are needed.
+    Returns a hint for the user if nice fonts are not available.
+    """
+    hint = None
+    style = ttk.Style(root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+
+    families = set(tkfont.families(root))
+    ui_family = next((f for f in UI_FONT_FAMILIES if f in families), None)
+    mono_family = next((f for f in MONO_FONT_FAMILIES if f in families), None)
+    if ui_family is None:
+        # No scalable fonts: Tk was built without Xft (e.g. uv-managed Python), keep defaults.
+        hint = (f"Tk has no anti-aliased fonts ({len(families)} font families); for nicer fonts, run with "
+                "a system Python which has tkinter installed (e.g. python3-tk package)")
+    else:
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont",
+                     "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont"):
+            tkfont.nametofont(name, root).configure(family=ui_family, size=UI_FONT_SIZE)
+        tkfont.nametofont("TkHeadingFont", root).configure(weight="bold")
+    if mono_family is not None:
+        tkfont.nametofont("TkFixedFont", root).configure(family=mono_family, size=UI_FONT_SIZE)
+
+    # Treeview does not adjust row height to the font
+    linespace = tkfont.nametofont("TkDefaultFont", root).metrics("linespace")
+    style.configure("Treeview", rowheight=linespace + 6)
+    return hint
+
+
 class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
     """Main GUI window for uploader operations."""
 
@@ -52,6 +90,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self.root = root
         self.root.title("soundplay_2 uploader")
         self.root.geometry("980x650")
+        style_hint = setup_style(self.root)
 
         self.logger = logging.getLogger("soundplay_2.gui")
         self.serial_port = tk.StringVar(value="")
@@ -67,6 +106,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._build_layout()
         self._apply_min_window_size()
         self._setup_logging_to_text()
+        if style_hint:
+            self.logger.info(style_hint)
         self._refresh_serial_ports()
         self._populate_demo_tree()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -148,7 +189,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         bottom = ttk.LabelFrame(outer, text="Logs")
         bottom.pack(fill=tk.BOTH, expand=False)
 
-        self.log_text = tk.Text(bottom, height=10, wrap=tk.WORD)
+        self.log_text = tk.Text(bottom, height=10, wrap=tk.WORD, font="TkFixedFont")
         log_scroll = ttk.Scrollbar(bottom, orient=tk.VERTICAL, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
 
@@ -319,6 +360,13 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
     def _on_close(self) -> None:
         if not self._confirm_discard_unsaved("exit"):
             return
+        self.shutdown()
+
+    def has_unsaved_changes(self) -> bool:
+        return self._unsaved
+
+    def shutdown(self) -> None:
+        """Close board connection and the window, without asking anything."""
         self._close_connection()
         self.root.destroy()
 
@@ -532,4 +580,34 @@ def main() -> None:
 
     # Run once main loop is started, so the window and log pane are visible, and error dialogs work.
     root.after_idle(startup_actions)
+    interrupted = _install_sigint_handler(root)
     root.mainloop()
+    if interrupted:
+        # Ctrl-C in terminal: exit right away, like a console program would
+        if gui.has_unsaved_changes():
+            logging.warning("Interrupted, discarding unsaved changes")
+        gui.shutdown()
+        raise SystemExit(130)
+
+
+def _install_sigint_handler(root: tk.Tk) -> list[bool]:
+    """
+    Make Ctrl-C in the terminal stop the program. Returns a list which gets True appended on interrupt.
+
+    Tk event loop runs in C, and Python signal handlers only run when Python code does, so without
+    a periodic timer Ctrl-C is only noticed on next GUI event (e.g. mouse movement).
+    """
+    interrupted: list[bool] = []
+
+    def on_sigint(_signum: int, _frame: object) -> None:
+        interrupted.append(True)
+        # Second Ctrl-C kills the program immediately, in case it is stuck
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        root.quit()
+
+    def tick() -> None:
+        root.after(200, tick)
+
+    signal.signal(signal.SIGINT, on_sigint)
+    tick()
+    return interrupted
