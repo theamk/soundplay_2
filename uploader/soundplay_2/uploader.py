@@ -243,6 +243,14 @@ class Uploader:
         else:
             self.logger.info(f'Triggers for track {track_num + 1} were already set')
 
+    def mark_all_tracks_changed(self) -> None:
+        """
+        Mark header and all tracks as needing upload, e.g. because contents came from a file
+        rather than from the board.
+        """
+        self.need_update = True
+        self.need_update_tracks[:] = list(range(len(self.memory.tracks)))
+
     def rename_track(self, track_num: int, name: str) -> None:
         """
         Rename the track. Raises HeaderTooLarge if the new name does not fit.

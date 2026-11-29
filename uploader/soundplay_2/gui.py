@@ -61,12 +61,15 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._uploader_raw_file: str | None = None
         # Tree item id -> (track index, trigger index or None if item is a track)
         self._tree_items: dict[str, tuple[int, int | None]] = {}
+        # Set when buffer has data that is neither saved to a file nor uploaded to the board.
+        self._unsaved = False
 
         self._build_layout()
         self._apply_min_window_size()
         self._setup_logging_to_text()
         self._refresh_serial_ports()
         self._populate_demo_tree()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _apply_min_window_size(self) -> None:
         """Prevent shrinking the window below usable control layout size."""
@@ -121,6 +124,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         edit_bar = ttk.Frame(middle)
         edit_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(4, 4))
         ttk.Button(edit_bar, text="Add File", command=self._on_add_file).pack(side=tk.LEFT)
+        self.unsaved_label = ttk.Label(edit_bar, text="", foreground="red")
+        self.unsaved_label.pack(side=tk.LEFT, padx=12)
         # Packed right-to-left, so they show up as "Edit", "Add trigger", "Remove"
         ttk.Button(edit_bar, text="Remove", command=self._on_remove).pack(side=tk.RIGHT)
         ttk.Button(edit_bar, text="Add trigger", command=self._on_add_trigger).pack(side=tk.RIGHT, padx=6)
@@ -277,6 +282,29 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self.port_combo["values"] = ports + [port]
         self.serial_port.set(port)
 
+    def _set_unsaved(self, unsaved: bool) -> None:
+        self._unsaved = unsaved
+        self.unsaved_label.configure(text="Unsaved changes" if unsaved else "")
+
+    def _confirm_discard_unsaved(self, action: str) -> bool:
+        """If there are unsaved changes, ask user whether to discard them. Return True to proceed."""
+        if not self._unsaved:
+            return True
+        return messagebox.askyesno(
+            "Unsaved changes",
+            "There are unsaved changes which will be lost.\n\n"
+            "To keep them, answer No, then use \"save sp2mem\" to save them to a file, "
+            "or \"Upload\" to write them to the board.\n\n"
+            f"Discard changes and {action}?",
+            icon=messagebox.WARNING,
+        )
+
+    def _on_close(self) -> None:
+        if not self._confirm_discard_unsaved("exit"):
+            return
+        self._close_connection()
+        self.root.destroy()
+
     def _selected_item(self) -> tuple[int, int | None] | None:
         """Return (track index, trigger index or None) for selected tree item, show error if none."""
         selection = self.tree.selection()
@@ -295,12 +323,15 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         )
         if not names:
             return
+        track_count = len(self._uploader.memory.tracks)
         try:
             for filename in names:
                 self._uploader.append_file(audio.read_one_file(filename))
         except (FileFormatError, audio.AudioError, OSError) as err:
             messagebox.showerror("Add file failed", str(err))
             self.logger.error("Add file failed: %s", err)
+        if len(self._uploader.memory.tracks) != track_count:
+            self._set_unsaved(True)
         # Show tracks added so far, even if a later file failed
         self.set_memory_contents(self._uploader.memory, select=(len(self._uploader.memory.tracks) - 1, None))
 
@@ -324,6 +355,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             messagebox.showerror("Rename failed", str(err))
             self.logger.error("Rename failed: %s", err)
             return
+        if new_name != old_name:
+            self._set_unsaved(True)
         self.set_memory_contents(self._uploader.memory, select=pos)
 
     def _on_add_trigger(self) -> None:
@@ -352,9 +385,12 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
                 return
             self._uploader.remove_trigger(track_idx, trigger_idx)
             select = (track_idx, None)
+        self._set_unsaved(True)
         self.set_memory_contents(self._uploader.memory, select=select)
 
     def _on_read_info(self) -> None:
+        if not self._confirm_discard_unsaved("read board contents"):
+            return
         self.read_info()
 
     def read_info(self) -> None:
@@ -362,45 +398,40 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         try:
             conn = self._ensure_serial_connection()
             self._uploader.fetch_state(conn)
+            self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
             messagebox.showerror("Read info failed", str(err))
             self.logger.error("Read info failed: %s", err)
 
     def _on_erase_all(self) -> None:
+        if not self._confirm_discard_unsaved("erase the board"):
+            return
         if not messagebox.askyesno("Erase all", "Erase all tracks from the connected board?"):
             return
         try:
             conn = self._ensure_serial_connection()
             self._uploader.full_erase(conn, verify=False)
+            self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
             messagebox.showerror("Erase failed", str(err))
             self.logger.error("Erase failed: %s", err)
 
     def _on_upload(self) -> None:
-        names = filedialog.askopenfilenames(
-            title="Select audio files to upload",
-            filetypes=[
-                ("Audio and RAW", "*.wav *.mp3 *.ogg *.flac *.raw8u"),
-                ("All files", "*"),
-            ],
-        )
-        if not names:
-            return
-
+        """Write current buffer (tracks and triggers shown in the list) to the board."""
         try:
             conn = self._ensure_serial_connection()
-            self._uploader.clear_tracks()
-            for filename in names:
-                self._uploader.append_file(audio.read_one_file(filename))
             self._uploader.apply_changes(conn, verify=False)
+            self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
-        except (BoardError, FileFormatError, audio.AudioError) as err:
+        except (BoardError, FileFormatError) as err:
             messagebox.showerror("Upload failed", str(err))
             self.logger.error("Upload failed: %s", err)
 
     def _on_load_sp2mem(self) -> None:
+        if not self._confirm_discard_unsaved("load the file"):
+            return
         filename = filedialog.askopenfilename(
             title="Load .sp2mem snapshot",
             filetypes=[
@@ -414,8 +445,14 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
 
     def load_sp2mem(self, filename: str) -> None:
         """Load memory contents from .sp2mem file (closing board connection, if any)."""
+        had_data = bool(self._uploader.memory.tracks)
         try:
             self._open_raw_snapshot(filename)
+            # None of the file's tracks are known to be on the board, so "Upload" should send them all.
+            self._uploader.mark_all_tracks_changed()
+            # Buffer replaced data which came from somewhere else (board or other file),
+            # so the new contents are not on the board.
+            self._set_unsaved(had_data)
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
             messagebox.showerror("Load failed", str(err))
@@ -447,6 +484,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             size = self._uploader.memory.used_bytes()
             self._uploader.write_mem(filename, self._conn, verify=False)
             self.logger.info("Saved snapshot to %s (expected up to %d bytes)", filename, size)
+            self._uploader_raw_file = filename
+            self._set_unsaved(False)
         except (BoardError, FileFormatError, OSError) as err:
             messagebox.showerror("Save failed", str(err))
             self.logger.error("Saving snapshot failed: %s", err)
