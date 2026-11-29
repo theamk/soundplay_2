@@ -112,6 +112,9 @@ class Uploader:
 
         Track data comes from track origin if present (e.g. loaded from .sp2mem file),
         otherwise it is downloaded from the board.
+
+        Also writes "options.txt" with command-line arguments to re-create the same tracks
+        and triggers, to be used as: cd dest_dir && sp2_uploader.py $(cat options.txt)
         """
         self.logger.info(f'Saving contents to {dest_dir!a}')
 
@@ -134,9 +137,19 @@ class Uploader:
             json.dump(self.memory.debug_info(), f, indent=2)
             f.write('\n')
 
+        # Each line is split into words by shell, so neither file names nor triggers may have spaces
+        # or glob characters. File names are sanitized below, and str(Trigger) only uses [A-Z0-9_=,].
+        options_lines: list[str] = []
+        trigger_lines: list[str] = []
         for track_num, track in enumerate(self.memory.tracks):
-            outname = os.path.join(dest_dir, f'{track_num + 1}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
-            outname += '.' + track.compression.name.lower()
+            basename = f'{track_num + 1}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name)
+            basename += '.' + track.compression.name.lower()
+            outname = os.path.join(dest_dir, basename)
+            options_lines.append(basename)
+            if track.triggers:
+                trigger_lines.extend(f'-t {track_num + 1}={trigger}' for trigger in track.triggers)
+            else:
+                trigger_lines.append(f'-t {track_num + 1}=')
 
             if track.origin is not None:
                 data = track.origin.data
@@ -147,6 +160,11 @@ class Uploader:
             self.logger.info(f'Writing {len(data)} bytes to {outname!a}')
             with open(outname, 'wb') as f:
                 f.write(data)
+
+        options_name = os.path.join(dest_dir, 'options.txt')
+        self.logger.info(f'Writing uploader options to {options_name!a}')
+        with open(options_name, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(options_lines + trigger_lines) + '\n')
 
     def full_erase(self, conn: BoardConnection, *, verify: bool = False) -> None:
         """Execute full erase on the chip.
@@ -289,7 +307,9 @@ def _unwrapped_main() -> None:
         help='Load memory header state from snapshot file before applying other operations')
     extrasgroup.add_argument(
         '--download-all', metavar='DIR',
-        help='Before updating, download every track into specified DIR (will be created as needed)')
+        help='Before updating, download every track into specified DIR (will be created as needed). '
+        'Also writes DIR/options.txt, so the same tracks and triggers can be uploaded again with: '
+        'cd DIR && sp2_uploader.py $(cat options.txt)')
     extrasgroup.add_argument(
         '--dump-json', action='store_true',
         help='Print final memory/header state as JSON to stdout')
@@ -305,7 +325,8 @@ def _unwrapped_main() -> None:
                '"1=FALL_A,REPEAT=X2,0x10 EVENT_1". '
                'EVENT may be a name (for example FALL_A, RAISE_B, EVENT_1) or integer; flags are optional '
                'and may be names (for example REPEAT=X2, AUX_OUT=BLINK, INTERRUPTABLE) and/or integers. '
-               'Multiple --trigger options may be provided.')
+               'Multiple --trigger options may be provided; options for the same track are combined. '
+               'Use "TRACK=" (with nothing after "=") for a track without triggers.')
     extrasgroup.add_argument(
         '--write-mem', metavar='NAME.sp2mem',
         help='Instead of uploading to device, write new memory contents to file')
@@ -334,7 +355,8 @@ def _unwrapped_main() -> None:
     # Parse all inputs before connecting
     inputs_af = [audio.read_one_file(name) for name in args.name]
 
-    trigger_steps: list[tuple[int, tuple[Trigger, ...]]] = []
+    # Track number -> trigger list. Multiple --trigger options for the same track are combined.
+    triggers_by_track: dict[int, list[Trigger]] = {}
     for arg_string in (args.trigger or []):
         arg_group = arg_string.split()
         if not arg_group:
@@ -345,13 +367,13 @@ def _unwrapped_main() -> None:
             if track_num_user < 1:
                 raise ValueError('Track numbers are 1-based and must be >= 1')
             track_num = track_num_user - 1
-            trigger_list = [Trigger.from_string(first_trigger)]
-            trigger_list.extend(Trigger.from_string(v) for v in arg_group[1:])
-            trigger_steps.append((track_num, tuple(trigger_list)))
+            trigger_strings = ([first_trigger] if first_trigger else []) + arg_group[1:]
+            triggers_by_track.setdefault(track_num, []).extend(Trigger.from_string(v) for v in trigger_strings)
         except (ValueError, FileFormatError):
             parser.error(
                 f'Could not parse --trigger value {arg_group!a}, expected '
                 'TRACK=EVENT[,FLAGS...] [EVENT[,FLAGS...]]...')
+    trigger_steps = [(num, tuple(triggers)) for num, triggers in triggers_by_track.items()]
 
     conn: Optional[BoardConnection] = None
     if not args.none:

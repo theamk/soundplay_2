@@ -21,9 +21,10 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from typing import Optional
 import unittest
 
-from soundplay_2.memory import MemoryContents
+from soundplay_2.memory import MemoryContents, Trigger
 
 UPLOADER = Path(__file__).resolve().parents[1] / 'sp2_uploader.py'
 SAMPLE_DATA = Path(__file__).resolve().parents[2] / 'sample-data'
@@ -48,15 +49,29 @@ class TestUploaderCli(unittest.TestCase):
         self.addCleanup(tmpdir.cleanup)
         self.tmp = Path(tmpdir.name)
 
-    def run_uploader(self, *args: str, returncode: int = 0) -> subprocess.CompletedProcess[str]:
-        """Run uploader in temp dir with --none, check exit code"""
+    def run_uploader(self, *args: str, returncode: int = 0, cwd: Optional[Path] = None
+                     ) -> subprocess.CompletedProcess[str]:
+        """Run uploader with --none (in temp dir by default), check exit code"""
         result = subprocess.run(
             [str(UPLOADER), '--none', *args],
-            cwd=self.tmp, capture_output=True, text=True, timeout=60, check=False)
+            cwd=cwd or self.tmp, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(
             result.returncode, returncode,
             f'Unexpected exit code for {args}\n--- stdout:\n{result.stdout}\n--- stderr:\n{result.stderr}')
         return result
+
+    def reassemble(self, dump_dir: str) -> MemoryContents:
+        """Re-create memory from --download-all output, same as "cd DIR && sp2_uploader.py $(cat options.txt)" """
+        # $(cat ...) splits on any whitespace, and does not process quotes
+        options = (self.tmp / dump_dir / 'options.txt').read_text(encoding='utf-8').split()
+        self.run_uploader(*options, '--write-mem', '../reassembled.sp2mem', cwd=self.tmp / dump_dir)
+        return MemoryContents.from_raw((self.tmp / 'reassembled.sp2mem').read_bytes())
+
+    def assert_same_except_names(self, actual: MemoryContents, expected: MemoryContents) -> None:
+        def strip(mem: MemoryContents) -> list[tuple[int, int, tuple[Trigger, ...], Optional[bytes]]]:
+            return [(t.start, t.size, t.triggers, t.origin.data if t.origin else None) for t in mem.tracks]
+        self.assertEqual(actual.warnings, ())
+        self.assertEqual(strip(actual), strip(expected))
 
     def assert_files_equal(self, actual: Path, expected: Path) -> None:
         # Not using assertEqual on whole contents, as diff of 57KB binary data is unreadable
@@ -113,7 +128,7 @@ class TestUploaderCli(unittest.TestCase):
         expected_names = [f'{i + 1}-{name.replace(":", "_").replace(",", "_")}.raw8u'
                           for i, name in enumerate(SINE_SOURCES)]
         self.assertEqual(sorted(p.name for p in (self.tmp / 'dump').iterdir()),
-                         sorted(expected_names + ['header_info.json']))
+                         sorted(expected_names + ['header_info.json', 'options.txt']))
         for name, track in zip(expected_names, mem.tracks):
             assert track.origin is not None
             self.assertEqual((self.tmp / 'dump' / name).read_bytes(), track.origin.data, name)
@@ -121,15 +136,44 @@ class TestUploaderCli(unittest.TestCase):
         header_info = json.loads((self.tmp / 'dump' / 'header_info.json').read_text(encoding='utf-8'))
         self.assertEqual(header_info, json.loads(json.dumps(mem.debug_info())))
 
-        # Downloaded files can be uploaded again; track names change, but data is the same.
-        raw_files = [str(Path('dump') / name) for name in expected_names]
-        self.run_uploader(*raw_files, '--write-mem', 'out.sp2mem')
-        rebuilt = MemoryContents.from_raw((self.tmp / 'out.sp2mem').read_bytes())
-        self.assertEqual([t.name for t in rebuilt.tracks], [n.removesuffix('.raw8u') for n in expected_names])
-        self.assertEqual(len(rebuilt.tracks), len(mem.tracks))
-        for new_track, old_track in zip(rebuilt.tracks, mem.tracks):
-            assert new_track.origin is not None and old_track.origin is not None
-            self.assertEqual(new_track.origin.data, old_track.origin.data, new_track.name)
+        options = (self.tmp / 'dump' / 'options.txt').read_text(encoding='utf-8')
+        self.assertEqual(options.splitlines(), expected_names + [
+            '-t 1=FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE',
+            '-t 2=FALL_B,INTERRUPTABLE,AUX_OUT=BLINK',
+            '-t 3=FALL_C,AUX_OUT=PULSE_ONCE',
+            '-t 4=FALL_D',
+            '-t 5=EVENT_1',
+            '-t 5=FALL_D,REPEAT=FOREVER,PAUSE=S_1_0',
+            '-t 6=EVENT_2',
+            '-t 7=EVENT_3',
+        ])
+
+    def test_download_all_reassemble(self) -> None:
+        """Files from --download-all can be uploaded again with options.txt; only track names change."""
+        for example in (EXAMPLE1, EXAMPLE2):
+            with self.subTest(example.name):
+                self.run_uploader('-R', str(example), '--download-all', 'dump')
+                rebuilt = self.reassemble('dump')
+                self.assertEqual([t.name for t in rebuilt.tracks],
+                                 [f'{i + 1}-{name.replace(":", "_").replace(",", "_")}'
+                                  for i, name in enumerate(SINE_SOURCES)])
+                self.assert_same_except_names(rebuilt, MemoryContents.from_raw(example.read_bytes()))
+
+    def test_download_all_reassemble_special_cases(self) -> None:
+        """Track without triggers, non-default and numeric triggers, and track name with odd characters"""
+        (self.tmp / 'my file (1).raw8u').write_bytes(b'\x80' * 1000)
+        self.run_uploader('sine:300,0.5', 'my file (1).raw8u', 'sine:500,0.1',
+                          '-t', '1=', '-t', '2=RAISE_B,0x10000 0x7F,0xC02', '-t', '3=FALL_A',
+                          '--write-mem', 'orig.sp2mem')
+        orig = MemoryContents.from_raw((self.tmp / 'orig.sp2mem').read_bytes())
+        self.assertEqual([[str(t) for t in track.triggers] for track in orig.tracks],
+                         [[], ['RAISE_B,EMIT_EVENT_X=EVENT_4', '0x7F,INTERRUPTABLE,0xC00'], ['FALL_A']])
+
+        self.run_uploader('-R', 'orig.sp2mem', '--download-all', 'dump')
+        self.assertIn('-t 1=\n', (self.tmp / 'dump' / 'options.txt').read_text(encoding='utf-8'))
+        rebuilt = self.reassemble('dump')
+        self.assertEqual([t.name for t in rebuilt.tracks], ['1-sine_300_0.5', '2-my_file_1_', '3-sine_500_0.1'])
+        self.assert_same_except_names(rebuilt, orig)
 
     def test_download_all_truncated(self) -> None:
         data = EXAMPLE1.read_bytes()
@@ -180,6 +224,16 @@ class TestUploaderCli(unittest.TestCase):
                 self.assertFalse((self.tmp / 'out.sp2mem').exists())
                 # Checked before any other action
                 self.assertFalse((self.tmp / 'dump').exists())
+
+    def test_trigger_combine(self) -> None:
+        self.run_uploader('-R', str(EXAMPLE1),
+                          '-t', '1=FALL_B', '-t', '1=EVENT_1,REPEAT=X2 EVENT_2',  # combined
+                          '-t', '2=',  # no triggers
+                          '-t', '3=', '-t', '3=FALL_A',  # empty + something is the same as something
+                          '--write-mem', 'out.sp2mem')
+        new = MemoryContents.from_raw((self.tmp / 'out.sp2mem').read_bytes())
+        self.assertEqual([[str(t) for t in track.triggers] for track in new.tracks[:4]],
+                         [['FALL_B', 'EVENT_1,REPEAT=X2', 'EVENT_2'], [], ['FALL_A'], ['FALL_D']])
 
     def test_trigger_for_appended_track(self) -> None:
         self.run_uploader('-R', str(EXAMPLE1), '--append', 'sine:440', '-t', '8=FALL_A,REPEAT=X5',
