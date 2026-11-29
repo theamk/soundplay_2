@@ -55,9 +55,22 @@ Partitioning schema
      - Sample A,B,C,D - it must exactly match the trigger values
 - Trigger flags (up to 32 bits):
    - bit 0 - **WHILE_ACTIVE** - stop playing if input disappears (else, momentarily input pulse plays till end) *NOT IMPLEMENTED*
-   - bit 1 - **INTERRUPTABLE** - interrupt playing if a different input appears (else, keep playing until the end) *NOT IMPLEMENTED*
+   - bit 1 - **INTERRUPTABLE** - interrupt playing if a different input appears (else, keep playing until the end)
    - bit 2..3 - **REPEAT** - play track multiple times (x1/x2/x5/forever)
    - bit 4..5 - **VOLUME** - decrease volume to (0%, 12%, 25%, 50%) - shift data by 0..2 bits *NOT IMPLEMENTED*
    - bit 6..7 - **PAUSE** - wait before repeating/emitting event (none, 0.1 sec, 0.5 sec, 1 sec)
    - bit 8..9 - **AUX_OUT** - activate AUX_OUT while track is playing (off / continuous / pulse once / blink)
-   - bit 14..16 - **EMIT_EVENT_X** - emit event X (1..7) after playback is done; 0 means do not emit anything *NOT IMPLEMENTED*
+   - bit 14..16 - **EMIT_EVENT_X** - emit event X (1..7) after playback (including all repeats and the PAUSE after them)
+     is done; 0 means do not emit anything. Interrupted playback does not emit.
+
+Input handling during playback
+------------------------------
+- Inputs which have no trigger assigned (in any track) are ignored completely. For example, releasing
+  a button (RAISE_x) does not interrupt the track that was started by pressing it (FALL_x),
+  unless RAISE_x is assigned to some track. TEST button always counts.
+- If the current trigger is **INTERRUPTABLE** and a different input appears (while playing, or during
+  PAUSE between repeats), playback stops right away and the new input is handled.
+- Otherwise, for **REPEAT=FOREVER**: current playback finishes, then the loop stops and the input is handled.
+  If the input arrives during PAUSE between repeats, it is handled right away.
+- Otherwise, the input is dropped.
+- Inputs arriving after playback is done (even before the board goes to sleep) are not lost.

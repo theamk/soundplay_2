@@ -134,6 +134,15 @@ void maybe_reload_buffers() {
   }
 }
 
+void stop_playback() {
+  // Same as end-of-track in Timer0_Routine. Disable first, so interrupt handler stops touching state.
+  buff_enabled = 0;
+  AMP_OFF = 1;  // disable amp
+  aux_enable(0);
+  aux_tick_counter = 0;
+  DEBUG_PRINTF("Playback stopped\n");
+}
+
 uint8_t select_track_from_hdrec_buffer() {
   DEBUG_PRINTF("Start playback, trig=0x%X, trig_flags=0x%lX, track=%d, start=0x%lX, size=%ld, track_flags=0x%X\n",
       hdrec_trig_event, hdrec_trig_flags, hdrec_track_num, hdrec_track_start, hdrec_track_len, hdrec_track_flags & 0xF);

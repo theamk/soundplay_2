@@ -11,6 +11,9 @@ extern __data volatile uint8_t pause_timer;
 // Call periodically in main loop to refill buffers
 void maybe_reload_buffers();
 
+// Stop playback right away (if any)
+void stop_playback();
+
 // Select and start playback from the current hdrec position
 // Return 1 on success, 0 on error
 uint8_t select_track_from_hdrec_buffer();
