@@ -20,6 +20,7 @@ Run from uploader/ directory with "make tests".
 import binascii
 import dataclasses
 import json
+from pathlib import Path
 import struct
 import unittest
 
@@ -36,6 +37,8 @@ TRACK_RAW8U = 0x31
 FALL_A = 0x40
 FALL_B = 0x41
 EVENT_1 = 0x49
+
+SAMPLE_DATA = Path(__file__).resolve().parents[2] / 'sample-data'
 
 
 def make_audio(name: str, size: int, fill: int = 0x80) -> audio.AudioFile:
@@ -478,6 +481,85 @@ class TestMemoryContentsParse(unittest.TestCase):
         self.assertEqual(parsed.summary, 'Malformed data')
         self.assertEqual(parsed.tracks, ())
         self.assertTrue(any('Tracks failed validation' in w for w in parsed.warnings), parsed.warnings)
+
+
+class TestSampleFiles(unittest.TestCase):
+    """Parse .sp2mem files from sample-data/ directory.
+
+    Both files contain the same 7 one-second sine tracks, and differ only in triggers.
+    """
+
+    NAMES = ['sine:200,1', 'sine:400,1', 'sine:600,1', 'sine:800,1', 'sine:1200,1', 'sine:1600,1', 'sine:1800,1']
+    TRIGGERS = {
+        'example1': [
+            ['FALL_A'], ['FALL_B'], ['FALL_C'], ['FALL_D'], ['EVENT_1'], ['EVENT_2'], ['EVENT_3'],
+        ],
+        'example2': [
+            ['FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE'],
+            ['FALL_B,INTERRUPTABLE,AUX_OUT=BLINK'],
+            ['FALL_C,AUX_OUT=PULSE_ONCE'],
+            ['FALL_D'],
+            ['EVENT_1', 'FALL_D,REPEAT=FOREVER,PAUSE=S_1_0'],
+            ['EVENT_2'],
+            ['EVENT_3'],
+        ],
+    }
+
+    @staticmethod
+    def read_sample(name: str) -> bytes:
+        return (SAMPLE_DATA / f'{name}.sp2mem').read_bytes()
+
+    def test_parse(self) -> None:
+        for name, triggers in self.TRIGGERS.items():
+            with self.subTest(name):
+                data = self.read_sample(name)
+                mem = MemoryContents.from_raw(data)
+                self.assertEqual(mem.warnings, ())
+                self.assertEqual(mem.summary, '7 tracks, 57KB used')
+                self.assertEqual([t.name for t in mem.tracks], self.NAMES)
+                self.assertEqual([t.start for t in mem.tracks], [256 + 8192 * i for i in range(7)])
+                self.assertEqual([t.size for t in mem.tracks], [8000] * 7)
+                self.assertEqual([[str(trig) for trig in t.triggers] for t in mem.tracks], triggers)
+                self.assertEqual(mem.used_bytes(), len(data))
+                for track in mem.tracks:
+                    assert track.origin is not None
+                    self.assertEqual(track.origin.data, data[track.start:track.start + track.size])
+
+    def test_header_only(self) -> None:
+        for name in self.TRIGGERS:
+            with self.subTest(name):
+                data = self.read_sample(name)
+                full = MemoryContents.from_raw(data)
+                header_only = MemoryContents.from_header(data)
+                self.assertEqual(header_only.warnings, ())
+                self.assertEqual(header_only.tracks, tuple(dataclasses.replace(t, origin=None) for t in full.tracks))
+
+    def test_render_matches_file(self) -> None:
+        for name in self.TRIGGERS:
+            with self.subTest(name):
+                data = self.read_sample(name)
+                mem = MemoryContents.from_raw(data)
+                self.assertEqual(mem.render_header(), data[:HEADER_MIN_LEN])
+                self.assertEqual(mem.render(), data)
+                for idx in range(len(mem.tracks)):
+                    track_data, offset = mem.render_track(idx)
+                    self.assertEqual(track_data, data[offset:offset + len(track_data)])
+
+    def test_example1_to_example2(self) -> None:
+        """Changing triggers in example1 produces exact copy of example2"""
+        mem = MemoryContents.from_raw(self.read_sample('example1'))
+        for idx, triggers in enumerate(self.TRIGGERS['example2']):
+            mem, _ = mem.with_track_triggers(idx, [Trigger.from_string(t) for t in triggers])
+        self.assertEqual(mem.render(), self.read_sample('example2'))
+
+    def test_rebuild_example1(self) -> None:
+        """Building memory from tracks of example1 with default triggers reproduces it exactly"""
+        orig = MemoryContents.from_raw(self.read_sample('example1'))
+        mem = MemoryContents()
+        for track in orig.tracks:
+            assert track.origin is not None
+            mem, _ = mem.with_track(track.origin)
+        self.assertEqual(mem, orig)
 
 
 if __name__ == '__main__':

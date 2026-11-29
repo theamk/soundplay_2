@@ -18,3 +18,20 @@ make tests
   - `MemoryTrackEntry` validation
   - `MemoryContents` building, header/full-image rendering (including a hand-assembled
     header checked against MEMORY_LAYOUT.md) and parsing of valid and malformed headers
+  - Parsing and re-rendering `sample-data/example*.sp2mem` files
+- **test_uploader_cli.py**: end-to-end tests which run `sp2_uploader.py --none`
+  - Re-creating `sample-data/example*.sp2mem` byte-for-byte from `sine:` sources
+  - Reading, modifying triggers, appending/replacing tracks, `--dump-json`, `--download-all`
+  - Error handling for invalid arguments and truncated files
+
+The tests need `sample-data/example1.sp2mem` and `sample-data/example2.sp2mem`. Both contain the
+same 7 sine tracks; example1 uses default triggers, example2 is made from it with:
+
+```bash
+./sp2_uploader.py --none -R ../sample-data/example1.sp2mem \
+    -t '1=FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE' \
+    -t '2=FALL_B,INTERRUPTABLE,AUX_OUT=BLINK' \
+    -t '3=FALL_C,AUX_OUT=PULSE_ONCE' \
+    -t '5=EVENT_1 FALL_D,REPEAT=FOREVER,PAUSE=S_1_0' \
+    --write-mem ../sample-data/example2.sp2mem
+```

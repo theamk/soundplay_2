@@ -302,9 +302,9 @@ def _unwrapped_main() -> None:
     extrasgroup.add_argument(
            '-t', '--trigger', action='append', metavar='TRACK=EVENT[,FLAGS...] [EVENT[,FLAGS...]]...',
            help='Set trigger list for a track. Pass one quoted string per track, for example: '
-               '"1=FALL_A,REPEAT_X2,0x10 0x49". '
-               'EVENT may be a name (FALL_A..FALL_D) or integer; flags are optional and may be names '
-               '(for example REPEAT_X2, REPEAT_X5) and/or integers. '
+               '"1=FALL_A,REPEAT=X2,0x10 EVENT_1". '
+               'EVENT may be a name (for example FALL_A, RAISE_B, EVENT_1) or integer; flags are optional '
+               'and may be names (for example REPEAT=X2, AUX_OUT=BLINK, INTERRUPTABLE) and/or integers. '
                'Multiple --trigger options may be provided.')
     extrasgroup.add_argument(
         '--write-mem', metavar='NAME.sp2mem',
@@ -367,6 +367,14 @@ def _unwrapped_main() -> None:
         logging.info('No board connection and no --read-mem provided, starting from empty memory state')
     uploader.show_state('initial load')
 
+    # Validate --trigger track numbers before doing anything with side effects
+    clear_tracks = bool(args.full_erase or args.replace or (inputs_af and not args.append))
+    final_track_count = (0 if clear_tracks else len(uploader.memory.tracks)) + len(inputs_af)
+    for num, _ in trigger_steps:
+        if num >= final_track_count:
+            raise SystemExit(
+                f'Cannot set triggers for track {num + 1}: there will be only {final_track_count} track(s)')
+
     if args.download_all:
         uploader.download_all(conn, dest_dir=args.download_all, verify=args.verify)
 
@@ -377,7 +385,7 @@ def _unwrapped_main() -> None:
             uploader.full_erase(conn, verify=args.verify)
         else:
             logging.info('Ignoring --full-erase without board connection')
-    elif args.replace or (inputs_af and not args.append):
+    elif clear_tracks:
         uploader.clear_tracks()
 
     for af in inputs_af:
@@ -387,16 +395,17 @@ def _unwrapped_main() -> None:
     if uploader.need_update:
         uploader.show_state('before writing')
 
-    if args.write_mem:
-        uploader.write_mem(args.write_mem, conn, verify=args.verify)
-    elif not args.dry_run:
-        if conn is not None:
-            uploader.apply_changes(conn, verify=args.verify)
+    if args.dry_run:
+        if args.write_mem:
+            uploader.logger.info(f'Not writing {args.write_mem!a} - dry-run mode')
         elif uploader.need_update:
-            logging.info('Ignoring pending changes: no board connection and no --write-mem')
-    else:
-        if uploader.need_update:
             uploader.logger.info('Not applying changes - dry-run mode')
+    elif args.write_mem:
+        uploader.write_mem(args.write_mem, conn, verify=args.verify)
+    elif conn is not None:
+        uploader.apply_changes(conn, verify=args.verify)
+    elif uploader.need_update:
+        logging.info('Ignoring pending changes: no board connection and no --write-mem')
 
     if args.resume:
         if conn is not None:
