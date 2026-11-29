@@ -18,6 +18,7 @@ Run from uploader/ directory with "make tests".
 """
 
 import time
+from typing import Optional
 import unittest
 from unittest import mock
 
@@ -140,6 +141,44 @@ class TestBoardConnection(unittest.TestCase):
         with mock.patch.object(connection.serial, 'serial_for_url', side_effect=serial.SerialException('no port')):
             with self.assertRaises(BoardError):
                 BoardConnection(port='/dev/fake')
+
+
+
+class TestListPorts(unittest.TestCase):
+
+    @staticmethod
+    def port(device: str, vid: Optional[int] = None, pid: Optional[int] = None) -> mock.Mock:
+        return mock.Mock(device=device, vid=vid, pid=pid, description=f'desc of {device}')
+
+    def test_order(self) -> None:
+        for desc, ports, expected in [
+            ('windows', [self.port('COM1'), self.port('COM10', 0x0403, 0x6001), self.port('COM9', 0x10C4, 0xEA60),
+                         self.port('COM3', 0x0403, 0x6001)],
+             ['COM9', 'COM3', 'COM10', 'COM1']),
+            ('linux', [self.port('/dev/ttyS0'), self.port('/dev/ttyACM0', 0x2341, 0x0043),
+                       self.port('/dev/ttyUSB1', 0x10C4, 0xEA60), self.port('/dev/ttyUSB0', 0x10C4, 0xEA60)],
+             ['/dev/ttyUSB0', '/dev/ttyUSB1', '/dev/ttyACM0', '/dev/ttyS0']),
+        ]:
+            with self.subTest(desc):
+                with mock.patch.object(connection.list_ports, 'comports', return_value=ports):
+                    result = connection.list_serial_ports()
+                self.assertEqual([device for device, _, _ in result], expected)
+                self.assertEqual([is_usb for _, _, is_usb in result], [True, True, True, False])
+
+    def test_autodetect(self) -> None:
+        port = FakeSerial()
+        ports = [self.port('COM1'), self.port('COM4', 0x10C4, 0xEA60)]
+        with mock.patch.object(connection.list_ports, 'comports', return_value=ports), \
+                mock.patch.object(connection.serial, 'serial_for_url', return_value=port) as serial_for_url:
+            BoardConnection(port=None)
+        self.assertEqual(serial_for_url.call_args.args[0], 'COM4')
+
+    def test_autodetect_no_usb(self) -> None:
+        """Built-in serial ports are never auto-selected"""
+        with mock.patch.object(connection.list_ports, 'comports', return_value=[self.port('COM1')]):
+            with self.assertRaises(BoardError) as ctx:
+                BoardConnection(port=None)
+        self.assertIn('Cannot find USB serial port', str(ctx.exception))
 
 
 if __name__ == '__main__':

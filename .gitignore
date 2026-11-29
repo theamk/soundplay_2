@@ -6,3 +6,5 @@
 __pycache__
 tmp/
 sample-data/extras/
+uploader/build/
+uploader/dist/

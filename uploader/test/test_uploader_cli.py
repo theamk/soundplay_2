@@ -20,6 +20,7 @@ Run from uploader/ directory with "make tests".
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from typing import Optional
 import unittest
@@ -53,7 +54,8 @@ class TestUploaderCli(unittest.TestCase):
                      ) -> subprocess.CompletedProcess[str]:
         """Run uploader with --none (in temp dir by default), check exit code"""
         result = subprocess.run(
-            [str(UPLOADER), '--none', *args],
+            # Run with current interpreter, not via shebang: works on Windows too
+            [sys.executable, str(UPLOADER), '--none', *args],
             cwd=cwd or self.tmp, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(
             result.returncode, returncode,

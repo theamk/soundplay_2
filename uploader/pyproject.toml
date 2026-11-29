@@ -15,6 +15,10 @@ lint = [
    "mypy==1.19.1",
    "pyright==1.1.409",
 ]
+# For building stand-alone executable, see Makefile
+build = [
+   "pyinstaller==6.22.3",
+]
 
 [tool.pyright]
 pythonVersion = "3.11"

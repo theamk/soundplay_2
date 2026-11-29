@@ -26,7 +26,6 @@ import argparse
 import binascii
 import contextlib
 import dataclasses
-import glob
 import json
 import logging
 import re
@@ -35,13 +34,34 @@ import sys
 import time
 
 import serial
+from serial.tools import list_ports
+
+# USB-to-serial chip used on the board: Silicon Labs CP2102
+BOARD_USB_IDS = {(0x10C4, 0xEA60)}
 
 
-PORTS = [
-    '/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0',
-    '/dev/ttyUSB*',
-    '/dev/ttyACM*'
-]
+def list_serial_ports() -> list[tuple[str, str, bool]]:
+    """
+    List serial ports as (device, description, is_usb), most likely board ports first:
+    board's USB-to-serial chip, then other USB adapters, then built-in ports (like COM1 or /dev/ttyS0).
+    Works on Linux and Windows.
+    """
+    def natural_key(name: str) -> list[object]:
+        # So that COM10 sorts after COM9
+        return [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', name)]
+
+    result = []
+    for info in list_ports.comports():
+        is_usb = info.vid is not None
+        if (info.vid, info.pid) in BOARD_USB_IDS:
+            rank = 0
+        elif is_usb:
+            rank = 1
+        else:
+            rank = 2
+        result.append((rank, natural_key(info.device), info.device, info.description or '', is_usb))
+    result.sort(key=lambda x: (x[0], x[1]))
+    return [(device, description, is_usb) for _, _, device, description, is_usb in result]
 
 BAUDRATE = 115200
 
@@ -124,11 +144,11 @@ class BoardConnection:
         Raises on error. Does not enter loader.
         """
         if port is None:
-            # Prefer earlier entry in list; if wildcards are present, sort first alphabetically
-            candidates = sum([sorted(glob.glob(x)) for x in PORTS], [])
+            # Only USB adapters: built-in serial ports are never the board
+            candidates = [device for device, _, is_usb in list_serial_ports() if is_usb]
             self.logger.debug(f'Port candidates: {candidates!a}')
             if not candidates:
-                raise BoardError('cannot find serial port, and none are specified')
+                raise BoardError('Cannot find USB serial port (is the board connected?), and none are specified')
             port = candidates[0]
             self.logger.info(f'Selected port {port!a} (out of {len(candidates)} candidates)')
 

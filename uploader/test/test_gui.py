@@ -24,6 +24,7 @@ import logging
 import os
 from pathlib import Path
 import signal
+import sys
 import threading
 import time
 import tempfile
@@ -292,6 +293,18 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
                     getattr(self.gui, handler)()
                 showerror.assert_called_once()
                 self.assertIn('Select a track or a trigger first', showerror.call_args.args[1])
+
+    def test_unexpected_error(self) -> None:
+        """Uncaught exception in a button handler is shown to the user and logged"""
+        with self.dialog('showerror') as showerror, \
+                mock.patch.object(self.gui, 'read_info', side_effect=ZeroDivisionError('oops')), \
+                self.assertLogs('soundplay_2.gui', 'ERROR') as logs:
+            # Same path as a button press: callback invoked by Tk
+            self.root.call(self.root.register(self.gui._on_read_info))  # pylint: disable=protected-access
+        showerror.assert_called_once()
+        self.assertEqual(showerror.call_args.args[0], 'Unexpected error')
+        self.assertIn('ZeroDivisionError: oops', showerror.call_args.args[1])
+        self.assertIn('Traceback', logs.output[0])
 
     def test_nothing_loaded(self) -> None:
         """Placeholder tree before anything is loaded is not editable"""
@@ -752,6 +765,7 @@ class TestGuiBoardFailure(unittest.TestCase):
 
 
 
+@unittest.skipIf(sys.platform == 'win32', 'os.kill(SIGINT) works differently on Windows')
 class TestGuiSigint(unittest.TestCase):
 
     def test_ctrl_c_without_gui_events(self) -> None:

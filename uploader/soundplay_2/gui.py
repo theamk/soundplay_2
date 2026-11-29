@@ -13,20 +13,16 @@ from contextlib import suppress
 import logging
 from pathlib import Path
 import signal
+import traceback
+import types
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import audio
-from .connection import BoardConnection, BoardError
+from .connection import BoardConnection, BoardError, list_serial_ports
 from .memory import FileFormatError, MemoryContents
 from .uploader import BoardChanged, Uploader
 
-try:
-    from serial.tools import list_ports
-except ImportError:  # pragma: no cover - optional at runtime
-    LIST_PORTS = None
-else:
-    LIST_PORTS = list_ports
 
 
 class _TextLogHandler(logging.Handler):  # pylint: disable=too-few-public-methods
@@ -47,8 +43,8 @@ class _TextLogHandler(logging.Handler):  # pylint: disable=too-few-public-method
 
 
 # Preferred fonts, first available is used. Only takes effect if Tk is built with Xft support.
-UI_FONT_FAMILIES = ("Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans")
-MONO_FONT_FAMILIES = ("Ubuntu Mono", "DejaVu Sans Mono", "Noto Mono", "Liberation Mono")
+UI_FONT_FAMILIES = ("Segoe UI", "Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans")
+MONO_FONT_FAMILIES = ("Consolas", "Ubuntu Mono", "DejaVu Sans Mono", "Noto Mono", "Liberation Mono")
 UI_FONT_SIZE = 10
 
 
@@ -65,15 +61,16 @@ def setup_style(root: tk.Tk) -> str | None:
     families = set(tkfont.families(root))
     ui_family = next((f for f in UI_FONT_FAMILIES if f in families), None)
     mono_family = next((f for f in MONO_FONT_FAMILIES if f in families), None)
-    if ui_family is None:
-        # No scalable fonts: Tk was built without Xft (e.g. uv-managed Python), keep defaults.
-        hint = (f"Tk has no anti-aliased fonts ({len(families)} font families); for nicer fonts, run with "
-                "a system Python which has tkinter installed (e.g. python3-tk package)")
-    else:
+    if ui_family is not None:
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont",
                      "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont"):
             tkfont.nametofont(name, root).configure(family=ui_family, size=UI_FONT_SIZE)
         tkfont.nametofont("TkHeadingFont", root).configure(weight="bold")
+    elif root.tk.call("tk", "windowingsystem") == "x11":
+        # No scalable fonts: Tk was built without Xft (e.g. uv-managed Python), keep defaults.
+        # (On Windows and macOS, Tk always uses native fonts.)
+        hint = (f"Tk has no anti-aliased fonts ({len(families)} font families); for nicer fonts, run with "
+                "a system Python which has tkinter installed (e.g. python3-tk package)")
     if mono_family is not None:
         tkfont.nametofont("TkFixedFont", root).configure(family=mono_family, size=UI_FONT_SIZE)
 
@@ -89,7 +86,6 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("soundplay_2 uploader")
-        self.root.geometry("980x650")
         style_hint = setup_style(self.root)
 
         self.logger = logging.getLogger("soundplay_2.gui")
@@ -111,6 +107,15 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._refresh_serial_ports()
         self._populate_demo_tree()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Default handler prints to stderr, which does not exist in stand-alone Windows executable
+        self.root.report_callback_exception = self._report_callback_exception
+
+    def _report_callback_exception(self, exc_type: type[BaseException], exc: BaseException,
+                                   tb: types.TracebackType | None) -> None:
+        """Show unexpected errors (program bugs) to user, with full traceback in the log pane"""
+        self.logger.error("Unexpected error: %s", "".join(traceback.format_exception(exc_type, exc, tb)).rstrip())
+        with suppress(Exception):
+            messagebox.showerror("Unexpected error", f"{exc_type.__name__}: {exc}\n\nSee log for details.")
 
     def _apply_min_window_size(self) -> None:
         """Prevent shrinking the window below usable control layout size."""
@@ -118,6 +123,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         min_width = self.root.winfo_reqwidth()
         min_height = self.root.winfo_reqheight()
         self.root.minsize(min_width, min_height)
+        # Default size: a bit larger than minimum, but never smaller (e.g. with large fonts)
+        self.root.geometry(f"{max(980, min_width)}x{max(650, min_height)}")
 
     def _build_layout(self) -> None:
         outer = ttk.Frame(self.root, padding=10)
@@ -207,13 +214,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         root_logger.addHandler(handler)
 
     def _refresh_serial_ports(self) -> None:
-        ports: list[str]
-        if LIST_PORTS is None:
-            ports = []
-            self.logger.warning("pyserial port listing is not available")
-        else:
-            ports = [p.device for p in LIST_PORTS.comports()]
-
+        # Most likely board port first, so it gets selected by default
+        ports = [device for device, _, _ in list_serial_ports()]
         self.port_combo["values"] = ports
         if ports:
             self.serial_port.set(ports[0])
