@@ -108,6 +108,18 @@ class TestTrigger(unittest.TestCase):
         self.assertEqual(Trigger.from_string('FALL_A,AUX_OUT=BLINK'), Trigger(event=FALL_A, flags=3 << 8))
         self.assertEqual(Trigger.from_string(' FALL_A , WHILE_ACTIVE '), Trigger(event=FALL_A, flags=0x1))
 
+    def test_power_up_and_emit_event(self) -> None:
+        """0x48 is power-up event; EMIT_EVENT_X value 0 means no event (so it is the default)"""
+        self.assertEqual(str(Trigger(event=0x48)), 'POWER_UP')
+        self.assertEqual(Trigger.from_string('POWER_UP'), Trigger(event=0x48))
+        self.assertEqual(Trigger.from_string('FALL_A,EMIT_EVENT_X=NONE'), Trigger(event=FALL_A, flags=0))
+        self.assertEqual(Trigger.from_string('FALL_A,EMIT_EVENT_X=EVENT_1'), Trigger(event=FALL_A, flags=1 << 14))
+        self.assertEqual(str(Trigger(event=FALL_A, flags=7 << 14)), 'FALL_A,EMIT_EVENT_X=EVENT_7')
+        for text in ['EVENT_0', 'EVENT_0_POWER_UP', 'FALL_A,EMIT_EVENT_X=EVENT_0']:
+            with self.subTest(text):
+                with self.assertRaises(FileFormatError):
+                    Trigger.from_string(text)
+
     def test_from_string_zero_aliases(self) -> None:
         self.assertEqual(Trigger.from_string('FALL_A,REPEAT=X1,PAUSE=NONE'), Trigger(event=FALL_A, flags=0))
         self.assertEqual(Trigger.from_string('FALL_A,WHILE_ACTIVE=OFF'), Trigger(event=FALL_A, flags=0))

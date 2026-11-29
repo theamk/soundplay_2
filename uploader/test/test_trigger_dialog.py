@@ -82,6 +82,12 @@ class TestTriggerDialog(unittest.TestCase):
         repeat = [combo for field, combo in zip(fields, dialog.field_combos) if field.name == 'REPEAT'][0]
         self.assertEqual(self.labels(repeat)[1], 'X2  —  Repeat 2 times')
 
+    def test_default_emits_nothing(self) -> None:
+        dialog = self.make(Trigger(FALL_A))
+        emit = dialog.field_combos[[f.name for f in dialog.fields].index('EMIT_EVENT_X')]
+        self.assertEqual(emit.get(), 'NONE  —  Do not emit any event')
+        self.assertIn('POWER_UP  —  Internal events', self.labels(dialog.event_combo))
+
     def test_custom_settings(self) -> None:
         """Dialog uses whatever is in settings: nothing is hardcoded"""
         settings = (

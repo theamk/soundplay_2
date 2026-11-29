@@ -20,7 +20,7 @@
         {
             "group_name": "Internal events",
             "elements": {
-                "0x48": "EVENT_0_POWER_UP",
+                "0x48": "POWER_UP",
                 "0x49": "EVENT_1",
                 "0x4A": "EVENT_2",
                 "0x4B": "EVENT_3",
@@ -141,7 +141,7 @@
             "bit_start": 14,
             "bit_length": 3,
             "values": [
-                { "short": "EVENT_0", "long": "Emit EVENT_0 (same as power-up)" },
+                { "short": "NONE", "long": "Do not emit any event" },
                 { "short": "EVENT_1", "long": "Emit EVENT_1" },
                 { "short": "EVENT_2", "long": "Emit EVENT_2" },
                 { "short": "EVENT_3", "long": "Emit EVENT_3" },
