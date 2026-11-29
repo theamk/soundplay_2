@@ -411,6 +411,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             return
         try:
             conn = self._ensure_serial_connection()
+            # Refuse to erase if the board was swapped since we read it
+            self._uploader.validate_board(conn)
             self._uploader.full_erase(conn, verify=False)
             self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
@@ -422,6 +424,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         """Write current buffer (tracks and triggers shown in the list) to the board."""
         try:
             conn = self._ensure_serial_connection()
+            # Refuse to write if the board was swapped since we read it: partial updates would corrupt it
+            self._uploader.validate_board(conn)
             self._uploader.apply_changes(conn, verify=False)
             self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)

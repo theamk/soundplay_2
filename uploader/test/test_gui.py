@@ -29,51 +29,12 @@ import unittest
 from unittest import mock
 
 from soundplay_2 import gui
-from soundplay_2.connection import BoardError, BoardProps
 from soundplay_2.memory import MemoryContents
+from test.fake_board import FakeBoard
 
 SAMPLE_DATA = Path(__file__).resolve().parents[2] / 'sample-data'
 EXAMPLE1 = SAMPLE_DATA / 'example1.sp2mem'
 EXAMPLE2 = SAMPLE_DATA / 'example2.sp2mem'
-
-
-class FakeBoard:
-    """In-memory replacement for BoardConnection"""
-
-    def __init__(self, size_kb: int = 128) -> None:
-        self.mem = bytearray(b'\xff' * size_kb * 1024)
-        self.props = BoardProps(eeprom_size_kb=size_kb, eeprom_page=256, proto_version='2',
-                                sw_version='fake', others={})
-        self.uploads: list[tuple[int, int]] = []  # (offset, size)
-        self.fail_upload = False
-
-    def enter_loader(self) -> None:
-        pass
-
-    def quit(self) -> None:
-        pass
-
-    def download_data_block(self, size: int, offset: int) -> bytes:
-        return bytes(self.mem[offset:offset + size])
-
-    def download(self, *, size: Optional[int] = None, offset: int = 0, verify: bool = False) -> bytes:
-        del verify
-        if size is None:
-            size = len(self.mem) - offset
-        return bytes(self.mem[offset:offset + size])
-
-    def upload(self, *, data: bytes, offset: int = 0, verify: bool = False) -> None:
-        del verify
-        if self.fail_upload:
-            raise BoardError('Fake upload failure')
-        self.mem[offset:offset + len(data)] = data
-        self.uploads.append((offset, len(data)))
-
-    def erase(self, *, size: Optional[int] = None, offset: int = 0, verify: bool = False) -> None:
-        del verify
-        if size is None:
-            size = len(self.mem) - offset
-        self.mem[offset:offset + size] = b'\xff' * size
 
 
 def _make_root() -> Optional[tk.Tk]:
@@ -337,7 +298,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
 
     def test_add_after_remove_keeps_pending_upload(self) -> None:
         """Track index of pending upload is updated when an earlier track is removed"""
-        self.board.mem[:len(EXAMPLE2.read_bytes())] = EXAMPLE2.read_bytes()
+        self.board.load(EXAMPLE2.read_bytes())
         self.gui.read_info()
         raw = self.tmp / 'beep.raw8u'
         raw.write_bytes(b'\x80' * 1000)
@@ -479,7 +440,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         destroy.assert_called_once()
 
     def test_read_info_discard(self) -> None:
-        self.board.mem[:len(EXAMPLE1.read_bytes())] = EXAMPLE1.read_bytes()
+        self.board.load(EXAMPLE1.read_bytes())
         self.make_unsaved()
         with self.dialog('askyesno', return_value=True):
             self.gui._on_read_info()  # pylint: disable=protected-access
@@ -488,7 +449,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertFalse(self.unsaved)
 
     def test_erase_discard(self) -> None:
-        self.board.mem[:len(EXAMPLE1.read_bytes())] = EXAMPLE1.read_bytes()
+        self.board.load(EXAMPLE1.read_bytes())
         self.make_unsaved()
         with self.dialog('askyesno', return_value=True) as askyesno:
             self.gui._on_erase_all()  # pylint: disable=protected-access
@@ -524,7 +485,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
 
     def test_upload_edits(self) -> None:
         """Edit what was read from the board, then upload: only header and new tracks are sent"""
-        self.board.mem[:len(EXAMPLE2.read_bytes())] = EXAMPLE2.read_bytes()
+        self.board.load(EXAMPLE2.read_bytes())
         self.gui.read_info()
         raw = self.tmp / 'beep.raw8u'
         raw.write_bytes(b'\x42' * 1000)
@@ -559,7 +520,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
 
     def test_upload_file_over_board(self) -> None:
         """Read board, load file, upload: all tracks of the file are sent"""
-        self.board.mem[:len(EXAMPLE1.read_bytes())] = EXAMPLE1.read_bytes()
+        self.board.load(EXAMPLE1.read_bytes())
         self.gui.read_info()
         self.gui.load_sp2mem(str(EXAMPLE2))
         self.assertTrue(self.unsaved)
@@ -569,7 +530,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertFalse(self.unsaved)
 
     def test_upload_nothing_changed(self) -> None:
-        self.board.mem[:len(EXAMPLE2.read_bytes())] = EXAMPLE2.read_bytes()
+        self.board.load(EXAMPLE2.read_bytes())
         self.gui.read_info()
         self.gui._on_upload()  # pylint: disable=protected-access
         self.assertEqual(self.board.uploads, [])
@@ -596,6 +557,99 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
             self.gui._on_upload()  # pylint: disable=protected-access
         showerror.assert_called_once()
         self.assertIn('out of space', showerror.call_args.args[1])
+
+
+    # Board swap detection
+
+    def read_board_and_edit(self) -> None:
+        self.board.load(EXAMPLE2.read_bytes())
+        self.gui.read_info()
+        self.make_unsaved()
+
+    def test_swap_refuses_upload(self) -> None:
+        self.read_board_and_edit()
+        self.board.load(EXAMPLE1.read_bytes())
+        with self.dialog('showerror') as showerror:
+            self.gui._on_upload()  # pylint: disable=protected-access
+        showerror.assert_called_once()
+        self.assertIn('Board contents changed since they were last read', showerror.call_args.args[1])
+        self.assertEqual(self.board.uploads, [])
+        self.assertEqual(bytes(self.board.mem[:len(EXAMPLE1.read_bytes())]), EXAMPLE1.read_bytes())
+        self.assertTrue(self.unsaved)
+
+    def test_swap_refuses_erase(self) -> None:
+        self.board.load(EXAMPLE2.read_bytes())
+        self.gui.read_info()
+        self.board.load(EXAMPLE1.read_bytes())
+        with self.dialog('askyesno', return_value=True), self.dialog('showerror') as showerror:
+            self.gui._on_erase_all()  # pylint: disable=protected-access
+        showerror.assert_called_once()
+        self.assertIn('Board contents changed', showerror.call_args.args[1])
+        self.assertEqual(bytes(self.board.mem[:len(EXAMPLE1.read_bytes())]), EXAMPLE1.read_bytes())
+
+    def test_swap_refuses_save(self) -> None:
+        """Saving contents read from board downloads track data, so it is checked too"""
+        self.read_board_and_edit()
+        self.board.load(EXAMPLE1.read_bytes())
+        out = self.tmp / 'out.sp2mem'
+        with mock.patch.object(gui.filedialog, 'asksaveasfilename', return_value=str(out)), \
+                self.dialog('showerror') as showerror:
+            self.gui._on_save_sp2mem()  # pylint: disable=protected-access
+        self.assertIn('Board contents changed', showerror.call_args.args[1])
+        self.assertFalse(out.exists())
+        self.assertTrue(self.unsaved)
+
+    def test_swap_refuses_upload_of_loaded_file(self) -> None:
+        """Even full upload of a loaded file is refused if a different board was read earlier"""
+        self.board.load(EXAMPLE1.read_bytes())
+        self.gui.read_info()
+        self.gui.load_sp2mem(str(EXAMPLE2))
+        self.board.load(b'')
+        with self.dialog('showerror') as showerror:
+            self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertIn('Board contents changed', showerror.call_args.args[1])
+        self.assertEqual(self.board.uploads, [])
+
+    def test_swap_then_read_info(self) -> None:
+        """After reading the new board, writes are allowed again"""
+        self.read_board_and_edit()
+        self.board.load(EXAMPLE1.read_bytes())
+        with self.dialog('showerror'):
+            self.gui._on_upload()  # pylint: disable=protected-access
+        with self.dialog('askyesno', return_value=True):
+            self.gui._on_read_info()  # pylint: disable=protected-access
+        self.make_unsaved()
+        self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertFalse(self.unsaved)
+        self.assertEqual(self.board_contents().tracks[0].triggers, ())
+
+    def test_no_swap_repeated_uploads(self) -> None:
+        """Own writes do not look like a board swap"""
+        self.read_board_and_edit()
+        self.gui._on_upload()  # pylint: disable=protected-access
+        with self.dialog('askyesno', return_value=True):
+            self.select(1)
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertEqual(len(self.board_contents().tracks), 6)
+        with self.dialog('askyesno', return_value=True):
+            self.gui._on_erase_all()  # pylint: disable=protected-access
+        self.assertEqual(self.board_contents().tracks, ())
+
+    def test_save_board_contents_with_edits(self) -> None:
+        """Saving contents read from board keeps the edits"""
+        self.board.load(EXAMPLE2.read_bytes())
+        self.gui.read_info()
+        self.select(1)
+        with self.dialog('askstring', return_value='renamed'):
+            self.gui._on_edit()  # pylint: disable=protected-access
+        out = self.tmp / 'out.sp2mem'
+        with mock.patch.object(gui.filedialog, 'asksaveasfilename', return_value=str(out)):
+            self.gui._on_save_sp2mem()  # pylint: disable=protected-access
+        saved = MemoryContents.from_raw(out.read_bytes())
+        self.assertEqual(saved.tracks[1].name, 'renamed')
+        self.assertEqual(out.read_bytes()[256:], EXAMPLE2.read_bytes()[256:])
+        self.assertFalse(self.unsaved)
 
 
 if __name__ == '__main__':

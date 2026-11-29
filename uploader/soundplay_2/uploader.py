@@ -25,6 +25,7 @@ Main user-accessible CLI.
 
 from typing import Optional
 import argparse
+import dataclasses
 import json
 import logging
 import os
@@ -33,6 +34,10 @@ import re
 from .connection import BoardConnection, BoardError
 from . import audio
 from .memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, TrackOriginMissing, Trigger
+
+
+class BoardChanged(BoardError):
+    """Board contents do not match what was last read from it; most likely the board was replaced."""
 
 
 class Uploader:
@@ -44,6 +49,9 @@ class Uploader:
         self.need_update = False
         # If true, need to send new tracks (if non-empty, we guarantee self.need_update is set too)
         self.need_update_tracks: list[int] = []
+        # Raw header as last read from the board (None if never read), to detect board replacement.
+        # Boards have no unique serial numbers, so this is the best we can do.
+        self.board_header: Optional[bytes] = None
 
     def fetch_state(self, conn: BoardConnection) -> None:
         """
@@ -57,10 +65,31 @@ class Uploader:
         header_read_size = HEADER_MAX_LEN
         data = conn.download_data_block(size=header_read_size, offset=0)
 
+        self.board_header = data
         self.memory = MemoryContents.from_header(data)
         # Clear any pending updates
         self.need_update = False
         self.need_update_tracks.clear()
+
+    def validate_board(self, conn: BoardConnection) -> None:
+        """
+        Check that the board was not replaced (or modified by someone else) since its header was last read,
+        by reading the header again. Raises BoardChanged if it differs.
+
+        If header was never read, there is nothing to compare against, and any board is accepted.
+        Note that two boards with identical contents cannot be told apart.
+        """
+        if self.board_header is None:
+            self.logger.info('Board contents were never read, skipping board check')
+            return
+        data = conn.download_data_block(size=len(self.board_header), offset=0)
+        if data != self.board_header:
+            current = MemoryContents.from_header(data)
+            raise BoardChanged(
+                'Board contents changed since they were last read, was the board replaced? '
+                f'Now it has: {current.summary}. '
+                'Use "Read info" to read the current board contents.')
+        self.logger.info('Board check passed, header matches')
 
     def read_mem(self, filename: str) -> None:
         """Read memory snapshot from .sp2mem file."""
@@ -189,19 +218,26 @@ class Uploader:
         return conn.download(size=size, offset=0, verify=verify)
 
     def write_mem(self, filename: str, conn: Optional[BoardConnection] = None, *, verify: bool = False) -> None:
-        """Write .sp2mem file from current source.
-        First tries to render() current memory with origins.
-        If origins are missing, attempts to download from connection.
+        """Write .sp2mem file from current memory contents (including any pending changes).
+        Data of tracks without origin (e.g. read from board header only) is downloaded from the board;
+        in this case, board is validated first.
         """
-        try:
-            data = self.memory.render()
-        except TrackOriginMissing:
+        memory = self.memory
+        missing = [idx for idx, track in enumerate(memory.tracks) if track.origin is None]
+        if missing:
             if conn is None:
-                raise FileFormatError(
-                    'Cannot write memory: track origins are missing and no board connection to download from'
-                ) from None
-            self.logger.info('Track origins missing, downloading from board')
-            data = self.snapshot_raw(conn, verify=verify)
+                raise TrackOriginMissing(
+                    'Cannot write memory: track data is missing and no board connection to download from')
+            self.validate_board(conn)
+            self.logger.info(f'Downloading data for {len(missing)} track(s) from board')
+            tracks = list(memory.tracks)
+            for idx in missing:
+                track = tracks[idx]
+                track_data = conn.download(size=track.size, offset=track.start, verify=verify)
+                origin = audio.AudioFile(name=track.name, data=track_data, compression=track.compression)
+                tracks[idx] = dataclasses.replace(track, origin=origin)
+            memory = MemoryContents.from_tracks(tracks)
+        data = memory.render()
 
         try:
             with open(filename, 'wb') as f:
