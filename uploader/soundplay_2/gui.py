@@ -21,7 +21,7 @@ from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import audio
 from .connection import BoardConnection, BoardError, list_serial_ports
-from .memory import FileFormatError, MemoryContents, default_trigger
+from .memory import FileFormatError, MemoryContents, MemoryTrackEntry, default_trigger
 from .record_dialog import ask_recording
 from .trigger_dialog import ask_trigger
 from .uploader import BoardChanged, Uploader
@@ -77,10 +77,21 @@ def setup_style(root: tk.Tk) -> str | None:
     if mono_family is not None:
         tkfont.nametofont("TkFixedFont", root).configure(family=mono_family, size=UI_FONT_SIZE)
 
+    # Highlighted button (e.g. Upload when there are unsaved changes)
+    style.configure("Highlight.TButton", background="#ffb74d")
+    style.map("Highlight.TButton", background=[("pressed", "#f59b00"), ("active", "#ffc870")])
+
     # Treeview does not adjust row height to the font
     linespace = tkfont.nametofont("TkDefaultFont", root).metrics("linespace")
     style.configure("Treeview", rowheight=linespace + 6)
     return hint
+
+
+def track_details(track: MemoryTrackEntry) -> str:
+    """Short description for track list, e.g. "2.00s, RAW8U, POWER_UP" """
+    # Triggers themselves contain commas (e.g. "FALL_D,REPEAT=FOREVER"), so separate them differently
+    triggers = "; ".join(str(trigger) for trigger in track.triggers) or "no triggers"
+    return f"{track.duration_s:.2f}s, {track.compression.name}, {triggers}"
 
 
 class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
@@ -127,7 +138,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         min_height = self.root.winfo_reqheight()
         self.root.minsize(min_width, min_height)
         # Default size: a bit larger than minimum, but never smaller (e.g. with large fonts)
-        self.root.geometry(f"{max(980, min_width)}x{max(650, min_height)}")
+        self.root.geometry(f"{max(800, min_width)}x{max(600, min_height)}")
 
     def _build_layout(self) -> None:
         outer = ttk.Frame(self.root, padding=10)
@@ -140,30 +151,34 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         top_left = ttk.LabelFrame(top, text="Connection")
         top_left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
 
-        ttk.Label(top_left, text="Serial port:").grid(row=0, column=0, padx=8, pady=8, sticky=tk.W)
-        self.port_combo = ttk.Combobox(top_left, textvariable=self.serial_port, width=36, state="readonly")
-        self.port_combo.grid(row=0, column=1, padx=8, pady=8, sticky=tk.W)
+        ttk.Label(top_left, text="Serial port:").grid(row=0, column=0, padx=(8, 4), pady=8, sticky=tk.W)
+        self.port_combo = ttk.Combobox(top_left, textvariable=self.serial_port, width=16, state="readonly")
+        self.port_combo.grid(row=0, column=1, padx=4, pady=8, sticky=tk.EW)
+        top_left.columnconfigure(1, weight=1)
 
-        ttk.Button(top_left, text="Refresh", command=self._refresh_serial_ports).grid(
-            row=0, column=2, padx=6, pady=8, sticky=tk.W
-        )
         ttk.Button(top_left, text="Read info", command=self._on_read_info).grid(
-            row=0, column=3, padx=6, pady=8, sticky=tk.W
+            row=0, column=2, padx=4, pady=8, sticky=tk.W
         )
-        ttk.Button(top_left, text="Erase all", command=self._on_erase_all).grid(
-            row=0, column=4, padx=6, pady=8, sticky=tk.W
-        )
-        ttk.Button(top_left, text="Upload", command=self._on_upload).grid(
-            row=0, column=5, padx=6, pady=8, sticky=tk.W
-        )
+        self.upload_button = ttk.Button(top_left, text="Upload", command=self._on_upload)
+        self.upload_button.grid(row=0, column=3, padx=4, pady=8, sticky=tk.W)
 
-        top_right = ttk.LabelFrame(top, text="Memory file")
+        # Less common actions, in a menu to save space
+        more = ttk.Menubutton(top_left, text="...", width=3)
+        more_menu = tk.Menu(more, tearoff=False)
+        more_menu.add_command(label="Refresh list of serial ports", command=self._refresh_serial_ports)
+        more_menu.add_command(label="Erase all", command=self._on_erase_all)
+        more_menu.add_command(label="Resume board operation", command=self._on_resume)
+        more["menu"] = more_menu
+        more.grid(row=0, column=4, padx=(4, 8), pady=8, sticky=tk.W)
+        self.more_menu = more_menu
+
+        top_right = ttk.LabelFrame(top, text="File")
         top_right.pack(side=tk.RIGHT, fill=tk.Y)
 
-        ttk.Button(top_right, text="load sp2mem", command=self._on_load_sp2mem).pack(
+        ttk.Button(top_right, text="Load", command=self._on_load_sp2mem).pack(
             side=tk.LEFT, padx=8, pady=8
         )
-        ttk.Button(top_right, text="save sp2mem", command=self._on_save_sp2mem).pack(
+        ttk.Button(top_right, text="Save", command=self._on_save_sp2mem).pack(
             side=tk.LEFT, padx=(0, 8), pady=8
         )
 
@@ -186,8 +201,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self.tree = ttk.Treeview(middle, columns=("details",), show="tree headings")
         self.tree.heading("#0", text="Item")
         self.tree.heading("details", text="Details")
-        self.tree.column("#0", width=300, anchor=tk.W)
-        self.tree.column("details", width=560, anchor=tk.W)
+        self.tree.column("#0", width=180, anchor=tk.W)
+        self.tree.column("details", width=420, anchor=tk.W)
 
         tree_scroll = ttk.Scrollbar(middle, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
@@ -288,11 +303,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             track_node = self.tree.insert(
                 "",
                 tk.END,
-                text=f"Track {idx}: {track.name or '(name missing)'}",
-                values=(
-                    f"start={track.start}, size={track.size}, "
-                    f"compression={track.compression.name}, duration={track.duration_s:.2f}s",
-                ),
+                text=f"{idx}: {track.name or '(name missing)'}",
+                values=(track_details(track),),
             )
             self._tree_items[track_node] = (idx - 1, None)
             item_by_pos[(idx - 1, None)] = track_node
@@ -349,6 +361,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
     def _set_unsaved(self, unsaved: bool) -> None:
         self._unsaved = unsaved
         self.unsaved_label.configure(text="Unsaved changes" if unsaved else "")
+        # Highlight Upload button, as this is what user most likely wants to do next
+        self.upload_button.configure(style="Highlight.TButton" if unsaved else "TButton")
 
     def _confirm_discard_unsaved(self, action: str) -> bool:
         """If there are unsaved changes, ask user whether to discard them. Return True to proceed."""
@@ -506,6 +520,21 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
             self._board_failed("Read info failed", err)
+
+    def _on_resume(self) -> None:
+        """Exit loader mode, so board starts normal operation (same as --resume in CLI)"""
+        if self._conn is None:
+            messagebox.showinfo("Resume board operation",
+                                "Board is not connected, so it is already in normal operation.")
+            return
+        try:
+            self._conn.quit()
+        except BoardError as err:
+            self._board_failed("Resume failed", err)
+            return
+        self.logger.info("Board resumed normal operation")
+        # Next board operation will reconnect. Track list and unsaved changes are kept.
+        self._close_connection(send_quit=False)
 
     def _on_erase_all(self) -> None:
         if not self._confirm_discard_unsaved("erase the board"):

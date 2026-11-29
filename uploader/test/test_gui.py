@@ -125,7 +125,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertEqual(self.memory.tracks[:7], self.orig.tracks)
         self.assertEqual(self.memory.tracks[7].name, 'beep')
         self.assertEqual(self.memory.tracks[7].size, 1000)
-        self.assertEqual(self.tree_labels()[-1], 'Track 8: beep')
+        self.assertEqual(self.tree_labels()[-1], '8: beep')
         self.assertEqual(self.selected(), (7, None))
 
     def test_record_file(self) -> None:
@@ -186,7 +186,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
             self.gui._on_edit()  # pylint: disable=protected-access
         self.assertEqual(askstring.call_args.kwargs['initialvalue'], 'sine:400,1')
         self.assertEqual([t.name for t in self.memory.tracks][:3], ['sine:200,1', 'Renamed track', 'sine:600,1'])
-        self.assertEqual(self.tree_labels()[1], 'Track 2: Renamed track')
+        self.assertEqual(self.tree_labels()[1], '2: Renamed track')
         self.assertEqual(self.selected(), (1, None))
         self.assertTrue(self.unsaved)
 
@@ -307,7 +307,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertIn('Remove track 2 (sine:400,1)?', askyesno.call_args.args[1])
         self.assertEqual(list(self.memory.tracks), [t for i, t in enumerate(self.orig.tracks) if i != 1])
         self.assertEqual(self.memory.warnings, ())
-        self.assertEqual(self.tree_labels()[:2], ['Track 1: sine:200,1', 'Track 2: sine:600,1'])
+        self.assertEqual(self.tree_labels()[:2], ['1: sine:200,1', '2: sine:600,1'])
         self.assertEqual(len(self.tree_labels()), 6)
         # Next track is selected
         self.assertEqual(self.selected(), (1, None))
@@ -425,6 +425,70 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
             self.select(0, 0)
             self.gui._on_remove()  # pylint: disable=protected-access
         self.assertTrue(self.unsaved)
+
+    def test_track_details(self) -> None:
+        track_items = self.gui.tree.get_children()
+        self.assertEqual(self.tree_labels()[:2], ['1: sine:200,1', '2: sine:400,1'])
+        details = [str(self.gui.tree.item(item, 'values')[0]) for item in track_items]
+        self.assertEqual(details[0], '1.00s, RAW8U, FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE')
+        self.assertEqual(details[4], '1.00s, RAW8U, EVENT_1; FALL_D,REPEAT=FOREVER,PAUSE=S_1_0')
+        with self.dialog('askyesno', return_value=True):
+            self.select(0, 0)
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(self.gui.tree.item(self.gui.tree.get_children()[0], 'values')[0],
+                         '1.00s, RAW8U, no triggers')
+
+    def test_upload_highlighted_when_unsaved(self) -> None:
+        self.assertEqual(str(self.gui.upload_button.cget('style')), 'TButton')
+        self.make_unsaved()
+        self.assertEqual(str(self.gui.upload_button.cget('style')), 'Highlight.TButton')
+        self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertEqual(str(self.gui.upload_button.cget('style')), 'TButton')
+
+    def test_more_menu(self) -> None:
+        """Less common actions are in the "..." menu"""
+        menu = self.gui.more_menu
+        last = menu.index('end')
+        assert last is not None
+        labels = [menu.entrycget(i, 'label') for i in range(last + 1)]
+        self.assertEqual(labels, ['Refresh list of serial ports', 'Erase all', 'Resume board operation'])
+        with mock.patch.object(gui, 'list_serial_ports', return_value=[('COM7', 'x', True)]):
+            menu.invoke(0)
+        self.assertEqual(self.gui.serial_port.get(), 'COM7')
+        self.board.load(EXAMPLE1.read_bytes())
+        with self.dialog('askyesno', return_value=True):
+            menu.invoke(1)
+        self.assertEqual(self.board.mem, b'\xff' * len(self.board.mem))
+
+    def test_resume(self) -> None:
+        self.board.load(EXAMPLE2.read_bytes())
+        self.gui.read_info()
+        self.make_unsaved()
+        memory_before = self.memory
+        self.gui._on_resume()  # pylint: disable=protected-access
+        self.assertEqual(self.board.quit_count, 1)
+        self.assertEqual(self.board.close_count, 1)
+        self.assertIsNone(self.gui._conn)  # pylint: disable=protected-access
+        # Track list and unsaved changes are kept, and can still be uploaded (reconnects)
+        self.assertEqual(self.memory, memory_before)
+        self.assertTrue(self.unsaved)
+        self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertFalse(self.unsaved)
+        self.assertEqual(self.board_contents().tracks[0].triggers, ())
+
+    def test_resume_not_connected(self) -> None:
+        with self.dialog('showinfo') as showinfo:
+            self.gui._on_resume()  # pylint: disable=protected-access
+        self.assertIn('already in normal operation', showinfo.call_args.args[1])
+        self.assertEqual(self.board.quit_count, 0)
+
+    def test_resume_failure(self) -> None:
+        self.gui.read_info()
+        with mock.patch.object(self.board, 'quit', side_effect=gui.BoardError('Board is not responding')), \
+                self.dialog('showerror') as showerror:
+            self.gui._on_resume()  # pylint: disable=protected-access
+        self.assertEqual(showerror.call_args.args[0], 'Resume failed')
+        self.assertIsNone(self.gui._conn)  # pylint: disable=protected-access
 
     def test_unsaved_initial(self) -> None:
         # Loading a file into empty buffer is not an unsaved change
