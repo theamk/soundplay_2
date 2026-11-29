@@ -72,14 +72,16 @@ class Uploader:
         except OSError as err:
             raise FileFormatError(f'Cannot read memory file {filename!r}: {err}') from err
 
-        self.memory = MemoryContents.from_header(data[:HEADER_MAX_LEN])
+        self.memory = MemoryContents.from_raw(data)
         self.need_update = False
         self.need_update_tracks.clear()
-        self.show_state()
 
-    def show_state(self) -> None:
-        """Log current state. Mostly for TUI use"""
-        self.logger.info('Current content:')
+    def show_state(self, reason: str) -> None:
+        """Log current state. Mostly for TUI use.
+
+        `reason` explains why the state is shown (e.g. 'initial load'), and is included in the header line.
+        """
+        self.logger.info(f'Current content ({reason}):')
         if self.need_update:
             self.logger.info(f'| Pending changes found (to send: {self.need_update_tracks})')
         self.logger.info(f'| Summary: {self.memory.summary}')
@@ -104,12 +106,26 @@ class Uploader:
 
         conn.quit()
 
-    def download_all(self, conn: BoardConnection, dest_dir: str, verify: bool) -> None:
-        self.logger.info(f'Downloading remote contents to {dest_dir!a}')
+    def download_all(self, conn: Optional[BoardConnection], dest_dir: str, verify: bool) -> None:
+        """
+        Save each track (and header info) as separate files in dest_dir.
+
+        Track data comes from track origin if present (e.g. loaded from .sp2mem file),
+        otherwise it is downloaded from the board.
+        """
+        self.logger.info(f'Saving contents to {dest_dir!a}')
 
         if not self.memory.tracks:
             self.logger.info('Nothing to do')
             return
+
+        if conn is None:
+            # Check upfront, so we don't leave partial output behind
+            for track_num, track in enumerate(self.memory.tracks):
+                if track.origin is None:
+                    raise TrackOriginMissing(
+                        f'Cannot save track [{track_num + 1}] {track.name!r}: '
+                        'track data is missing and no board connection to download from')
         # No need to write header info if there is no tracks.
 
         os.makedirs(dest_dir, exist_ok=True)
@@ -122,7 +138,11 @@ class Uploader:
             outname = os.path.join(dest_dir, f'{track_num + 1}-' + re.sub('[^a-zA-Z0-9_.-]+', '_', track.name))
             outname += '.' + track.compression.name.lower()
 
-            data = conn.download(size=track.size, offset=track.start, verify=verify)
+            if track.origin is not None:
+                data = track.origin.data
+            else:
+                assert conn is not None
+                data = conn.download(size=track.size, offset=track.start, verify=verify)
 
             self.logger.info(f'Writing {len(data)} bytes to {outname!a}')
             with open(outname, 'wb') as f:
@@ -345,13 +365,10 @@ def _unwrapped_main() -> None:
         uploader.fetch_state(conn)
     else:
         logging.info('No board connection and no --read-mem provided, starting from empty memory state')
-    uploader.show_state()
+    uploader.show_state('initial load')
 
     if args.download_all:
-        if conn is not None:
-            uploader.download_all(conn, dest_dir=args.download_all, verify=args.verify)
-        else:
-            logging.info('Ignoring --download-all without board connection')
+        uploader.download_all(conn, dest_dir=args.download_all, verify=args.verify)
 
     if args.full_erase:
         if args.dry_run:
@@ -368,7 +385,7 @@ def _unwrapped_main() -> None:
     for num, triggers in trigger_steps:
         uploader.set_triggers(num, triggers)
     if uploader.need_update:
-        uploader.show_state()
+        uploader.show_state('before writing')
 
     if args.write_mem:
         uploader.write_mem(args.write_mem, conn, verify=args.verify)
