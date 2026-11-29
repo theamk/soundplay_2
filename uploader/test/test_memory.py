@@ -463,6 +463,26 @@ class TestMemoryContentsRender(unittest.TestCase):
         with self.assertRaises(AssertionError):
             mem.render_track(2)
 
+    def test_check_origins(self) -> None:
+        with_data, _ = MemoryContents().with_track(make_audio('one', 10))
+        tracks = list(with_data.tracks) + [
+            MemoryTrackEntry(track_type=TRACK_RAW8U, start=512, size=10, name='two'),
+            MemoryTrackEntry(track_type=TRACK_RAW8U, start=768, size=10, name='three'),
+        ]
+        mem = MemoryContents.from_tracks(tracks)
+        self.assertEqual(mem.tracks_missing_origin(), [1, 2])
+        self.assertEqual(mem.tracks_missing_origin([0, 2]), [2])
+        mem.check_origins('Cannot do it', [0])  # Track 1 has data: no error
+        with self.assertRaises(TrackOriginMissing) as ctx:
+            mem.check_origins('Cannot do it')
+        self.assertEqual(str(ctx.exception), "Cannot do it: track [2] 'two' has no audio data (and 1 more)")
+        with self.assertRaises(TrackOriginMissing) as ctx:
+            mem.check_origins('Cannot do it', [2])
+        self.assertEqual(str(ctx.exception), "Cannot do it: track [3] 'three' has no audio data")
+        with self.assertRaises(TrackOriginMissing):
+            mem.render_track(1)
+        self.assertEqual(mem.render_track(0)[1], 256)
+
     def test_render_missing_origin(self) -> None:
         mem = MemoryContents.from_tracks([MemoryTrackEntry(track_type=TRACK_RAW8U, start=256, size=10)])
         with self.assertRaises(TrackOriginMissing):

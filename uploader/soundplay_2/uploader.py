@@ -33,7 +33,7 @@ import re
 
 from .connection import BoardConnection, BoardError
 from . import audio
-from .memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, TrackOriginMissing, Trigger
+from .memory import HEADER_MAX_LEN, MemoryContents, FileFormatError, Trigger
 
 
 class BoardChanged(BoardError):
@@ -153,11 +153,7 @@ class Uploader:
 
         if conn is None:
             # Check upfront, so we don't leave partial output behind
-            for track_num, track in enumerate(self.memory.tracks):
-                if track.origin is None:
-                    raise TrackOriginMissing(
-                        f'Cannot save track [{track_num + 1}] {track.name!r}: '
-                        'track data is missing and no board connection to download from')
+            self.memory.check_origins('Cannot save tracks without board connection to download from')
         # No need to write header info if there is no tracks.
 
         os.makedirs(dest_dir, exist_ok=True)
@@ -223,11 +219,9 @@ class Uploader:
         in this case, board is validated first.
         """
         memory = self.memory
-        missing = [idx for idx, track in enumerate(memory.tracks) if track.origin is None]
-        if missing:
-            if conn is None:
-                raise TrackOriginMissing(
-                    'Cannot write memory: track data is missing and no board connection to download from')
+        if conn is None:
+            memory.check_origins('Cannot write memory without board connection to download from')
+        elif missing := memory.tracks_missing_origin():
             self.validate_board(conn)
             self.logger.info(f'Downloading data for {len(missing)} track(s) from board')
             tracks = list(memory.tracks)
@@ -369,6 +363,9 @@ class Uploader:
             self.logger.info('No changes to apply')
             return
 
+        # Check before writing anything, so board is not left half-updated
+        self.memory.check_origins('Cannot upload', self.need_update_tracks)
+
         for num in self.need_update_tracks:
             self.logger.info(f'Writing track {num + 1}')
             data, offset = self.memory.render_track(num)
@@ -408,7 +405,9 @@ def _unwrapped_main() -> None:
     extrasgroup = parser.add_argument_group('Additional actions')
     extrasgroup.add_argument(
         '-R', '--read-mem', metavar='NAME.sp2mem',
-        help='Load memory header state from snapshot file before applying other operations')
+        help='Load memory contents from snapshot file instead of reading them from the board. '
+             'Other operations are applied to these contents; when connected to a board, the result '
+             'is uploaded (use --none to only inspect the file).')
     extrasgroup.add_argument(
         '--download-all', metavar='DIR',
         help='Before updating, download every track into specified DIR (will be created as needed). '
@@ -487,6 +486,9 @@ def _unwrapped_main() -> None:
     uploader = Uploader()
     if args.read_mem:
         uploader.read_mem(args.read_mem)
+        if conn is not None:
+            # Board contents are unknown, so all tracks from the file need to be uploaded
+            uploader.mark_all_tracks_changed()
     elif conn is not None:
         uploader.fetch_state(conn)
     else:

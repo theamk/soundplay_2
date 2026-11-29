@@ -18,11 +18,14 @@ Run from uploader/ directory with "make tests".
 """
 
 from pathlib import Path
+import sys
 import tempfile
 from typing import Any, cast
 import unittest
+from unittest import mock
 
 from soundplay_2 import audio
+from soundplay_2 import uploader as uploader_module
 from soundplay_2.memory import MemoryContents, Trigger, TrackOriginMissing
 from soundplay_2.uploader import BoardChanged, Uploader
 from test.fake_board import FakeBoard
@@ -163,6 +166,57 @@ class TestUploader(unittest.TestCase):
         self.assertEqual([str(t) for t in self.uploader.memory.tracks[1].triggers], ['EVENT_7'])
         with self.assertRaises(IndexError):
             self.uploader.replace_trigger(1, 5, new)
+
+
+
+class TestUploaderMain(unittest.TestCase):
+    """Command line tool with (fake) board connected"""
+
+    def setUp(self) -> None:
+        self.board = FakeBoard()
+        tmpdir = tempfile.TemporaryDirectory(prefix='sp2test-')  # pylint: disable=consider-using-with
+        self.addCleanup(tmpdir.cleanup)
+        self.tmp = Path(tmpdir.name)
+
+    def run_main(self, *args: str) -> None:
+        with mock.patch.object(uploader_module, 'BoardConnection', return_value=self.board), \
+                mock.patch.object(sys, 'argv', ['sp2_uploader.py', '-P', '/dev/fake', *args]):
+            uploader_module.main()
+
+    def test_read_mem_uploads(self) -> None:
+        """-R file with board connected writes file contents to the board"""
+        self.run_main('-R', str(EXAMPLE2))
+        data = EXAMPLE2.read_bytes()
+        self.assertEqual(bytes(self.board.mem[:len(data)]), data)
+
+    def test_read_mem_with_changes(self) -> None:
+        self.run_main('-R', str(EXAMPLE1), '-t', '1=FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE',
+                      '-t', '2=FALL_B,INTERRUPTABLE,AUX_OUT=BLINK', '-t', '3=FALL_C,AUX_OUT=PULSE_ONCE',
+                      '-t', '5=EVENT_1', '-t', '5=FALL_D,REPEAT=FOREVER,PAUSE=S_1_0')
+        data = EXAMPLE2.read_bytes()
+        self.assertEqual(bytes(self.board.mem[:len(data)]), data)
+
+    def test_read_mem_append(self) -> None:
+        self.run_main('-R', str(EXAMPLE1), '--append', 'sine:440,0.5')
+        board = MemoryContents.from_raw(bytes(self.board.mem))
+        self.assertEqual(len(board.tracks), 8)
+        orig = MemoryContents.from_raw(EXAMPLE1.read_bytes())
+        self.assertEqual([t.origin for t in board.tracks[:7]], [t.origin for t in orig.tracks])
+
+    def test_read_mem_no_upload(self) -> None:
+        """--dry-run and --write-mem do not touch the board"""
+        self.run_main('-R', str(EXAMPLE2), '--dry-run')
+        self.run_main('-R', str(EXAMPLE2), '--write-mem', str(self.tmp / 'out.sp2mem'))
+        self.assertEqual(self.board.uploads, [])
+        self.assertEqual((self.tmp / 'out.sp2mem').read_bytes(), EXAMPLE2.read_bytes())
+
+    def test_read_mem_truncated(self) -> None:
+        """Truncated file is not uploaded at all (instead of leaving board half-written)"""
+        (self.tmp / 'trunc.sp2mem').write_bytes(EXAMPLE1.read_bytes()[:20000])
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_main('-R', str(self.tmp / 'trunc.sp2mem'))
+        self.assertIn('TrackOriginMissing', str(ctx.exception))
+        self.assertEqual(self.board.uploads, [])
 
 
 if __name__ == '__main__':

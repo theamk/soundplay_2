@@ -492,13 +492,28 @@ class MemoryContents:
         header_len = self._header_len_from_tracks(tracks)
         return header.ljust(header_len, b'\xff')
 
+    def tracks_missing_origin(self, indices: Optional[Iterable[int]] = None) -> list[int]:
+        """Indices of tracks (all, or only given ones) which have no origin, i.e. no audio data"""
+        if indices is None:
+            indices = range(len(self.tracks))
+        return [idx for idx in indices if self.tracks[idx].origin is None]
+
+    def check_origins(self, reason: str, indices: Optional[Iterable[int]] = None) -> None:
+        """Raise TrackOriginMissing if any of the tracks (all, or only given ones) has no audio data"""
+        missing = self.tracks_missing_origin(indices)
+        if missing:
+            track = self.tracks[missing[0]]
+            more = f' (and {len(missing) - 1} more)' if len(missing) > 1 else ''
+            raise TrackOriginMissing(
+                f'{reason}: track [{missing[0] + 1}] {track.name!r} has no audio data{more}')
+
     def render(self) -> bytes:
         """Generate file representation for the whole thing - header + files. This can be written to device directly."""
+        self.check_origins('Cannot render')
         data = self.render_header()
         for track in sorted(self.tracks, key=lambda x: x.start):
             assert len(data) <= track.start, f'Intersecting track: have {len(data)}, want to add {track!a}'
-            if not track.origin:
-                raise TrackOriginMissing(f'Cannot render: track has no origin: {track!a}')
+            assert track.origin is not None  # Checked above
             data = data.ljust(track.start, b'\xff')
             data += track.origin.data.ljust(track.size_with_padding(), b'\xff')
         return data
@@ -509,8 +524,9 @@ class MemoryContents:
         If track not found, raises.
         """
         assert 0 <= num < len(self.tracks), f'Cannot render track {num!a} - track not found'
+        self.check_origins('Cannot render', [num])
         track = self.tracks[num]
-        assert track.origin, f'Cannot render - origin not found for track {track}'
+        assert track.origin is not None  # Checked above
         return track.origin.data.ljust(track.size_with_padding(), b'\xff'), track.start
 
     def debug_info(self) -> dict[str, Any]:
