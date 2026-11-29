@@ -23,6 +23,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from .dialog_util import run_modal
 from .memory import Trigger, TriggerFlagField, get_trigger_settings
 
 UNKNOWN_SUFFIX = "(not in settings.json)"
@@ -156,17 +157,5 @@ class TriggerDialog(tk.Toplevel):  # pylint: disable=too-many-ancestors,too-many
 def ask_trigger(parent: tk.Misc, title: str, initial: Trigger, subtitle: str = "") -> Trigger | None:
     """Show modal trigger dialog, return new trigger or None if cancelled."""
     dialog = TriggerDialog(parent, title, initial, subtitle)
-    toplevel = parent.winfo_toplevel()
-    # Transient window of a hidden parent may never be shown, so only do this if parent is visible
-    if toplevel.winfo_viewable():
-        dialog.transient(toplevel)
-        # Center over parent window
-        dialog.update_idletasks()
-        x = toplevel.winfo_rootx() + (toplevel.winfo_width() - dialog.winfo_reqwidth()) // 2
-        y = toplevel.winfo_rooty() + (toplevel.winfo_height() - dialog.winfo_reqheight()) // 2
-        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
-    dialog.wait_visibility()
-    dialog.grab_set()
-    dialog.event_combo.focus_set()
-    parent.wait_window(dialog)
+    run_modal(dialog, parent, focus=dialog.event_combo)
     return dialog.result

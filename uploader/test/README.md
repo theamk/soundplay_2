@@ -21,6 +21,8 @@ make tests
   - Parsing and re-rendering `sample-data/example*.sp2mem` files
 - **test_audio.py**: tests for `soundplay_2/audio.py`: resampling quality (passband / aliasing),
   normalization, decoding of generated WAV files, error handling, playback with a null audio device
+- **test_trigger_dialog.py**, **test_record_dialog.py**: trigger editing and audio recording dialogs.
+  Recording uses miniaudio's "null" audio devices (silence in, nothing out), so no microphone is used.
 - **test_uploader.py**, **test_connection.py**: `Uploader` class and board protocol, using fake board
   (`fake_board.py`) and fake serial port with simulated firmware (`fake_serial.py`)
 - **test_uploader_cli.py**: end-to-end tests which run `sp2_uploader.py --none`

@@ -31,14 +31,17 @@ from typing import Optional
 import argparse
 import array
 import dataclasses
+import datetime
 import enum
 import logging
 import math
 import operator
 import os
 import sys
+import tempfile
 import threading
 import time
+import wave
 
 import miniaudio
 
@@ -287,49 +290,209 @@ def _data_range(data: bytes) -> str:
     return f'range {min(data)}..{max(data)}' if data else 'empty'
 
 
-def play_data_locally(af: AudioFile, backends: Optional[list[miniaudio.Backend]] = None) -> None:
-    """Given "data", play it on local machine, and wait until playback is done.
-
-    Useful to be able to tell if the sound quality degradation is from the cheap speaker on the board,
-    or from the compression algorithms.
+class Player:
     """
-    if af.compression != Compression.RAW8U:
-        raise AudioError(f'Local playback of {af.compression.name} is not supported')
-    data = af.data
-    logging.info(f'Playing {len(data)} bytes ({af.duration_s:.2f}s) locally')
+    Non-blocking local playback of board-format audio (unsigned 8-bit, 8 kHz).
+    Call start(), then poll "finished" (e.g. from GUI timer); call close() when done.
+    """
+    BUFFERSIZE_MSEC = 200
 
-    # Do not rely on device.running: it is set by device.start() itself, so if generator finishes
-    # before start() returns (e.g. empty data), it would stay set forever.
-    all_sent = threading.Event()
+    def __init__(self, af: AudioFile, backends: Optional[list[miniaudio.Backend]] = None) -> None:
+        if af.compression != Compression.RAW8U:
+            raise AudioError(f'Local playback of {af.compression.name} is not supported')
+        self.duration_s = af.duration_s
+        self._data = af.data
+        self._backends = backends
+        self._device: Optional[miniaudio.PlaybackDevice] = None
+        self._started_at = 0.0
+        # Do not rely on device.running: it is set by device.start() itself, so if generator finishes
+        # before start() returns (e.g. empty data), it would stay set forever.
+        self._all_sent = threading.Event()
+        self._all_sent_at = 0.0
 
-    def generator() -> Generator[bytes, int, None]:
+    def _generator(self) -> Generator[bytes, int, None]:
+        data = self._data
         frames = yield b''
         pos = 0
         while pos < len(data):
             chunk = data[pos:pos + frames]
             pos += len(chunk)
             frames = yield chunk
-        all_sent.set()
+        self._all_sent_at = time.monotonic()
+        self._all_sent.set()
         while True:
             yield b''  # Silence until device is closed
 
-    buffersize_msec = 200
-    try:
-        device = miniaudio.PlaybackDevice(output_format=miniaudio.SampleFormat.UNSIGNED8, nchannels=1,
-                                          sample_rate=OUTPUT_RATE, buffersize_msec=buffersize_msec,
-                                          backends=backends, app_name='soundplay_2')
-    except miniaudio.MiniaudioError as err:
-        raise AudioError(f'Local playback failed: {err}') from err
-    try:
-        stream = generator()
-        next(stream)  # Generator must be started before handing it to miniaudio
-        device.start(stream)
-        if not all_sent.wait(timeout=af.duration_s + 5):
-            raise AudioError('Local playback timed out')
+    def start(self) -> None:
+        logging.info(f'Playing {len(self._data)} bytes ({self.duration_s:.2f}s) locally')
+        try:
+            self._device = miniaudio.PlaybackDevice(
+                output_format=miniaudio.SampleFormat.UNSIGNED8, nchannels=1, sample_rate=OUTPUT_RATE,
+                buffersize_msec=self.BUFFERSIZE_MSEC, backends=self._backends, app_name='soundplay_2')
+            stream = self._generator()
+            next(stream)  # Generator must be started before handing it to miniaudio
+            self._started_at = time.monotonic()
+            self._device.start(stream)
+        except miniaudio.MiniaudioError as err:
+            self.close()
+            raise AudioError(f'Local playback failed: {err}') from err
+
+    @property
+    def position_s(self) -> float:
+        """Approximate playback position"""
+        return min(self.duration_s, time.monotonic() - self._started_at) if self._started_at else 0.0
+
+    @property
+    def finished(self) -> bool:
+        if self._device is None:
+            return True
+        if not self._all_sent.is_set():
+            return False
         # Device requests data ahead of time (buffer plus one period), so the end is still playing
-        time.sleep(2 * buffersize_msec / 1000)
+        return time.monotonic() >= self._all_sent_at + 2 * self.BUFFERSIZE_MSEC / 1000
+
+    def wait(self) -> None:
+        """Wait until playback is finished"""
+        if not self._all_sent.wait(timeout=self.duration_s + 5):
+            raise AudioError('Local playback timed out')
+        while not self.finished:
+            time.sleep(0.02)
+
+    def close(self) -> None:
+        """Stop playback (if still playing) and release audio device"""
+        if self._device is not None:
+            self._device.close()
+            self._device = None
+
+
+def play_data_locally(af: AudioFile, backends: Optional[list[miniaudio.Backend]] = None) -> None:
+    """Given "data", play it on local machine, and wait until playback is done.
+
+    Useful to be able to tell if the sound quality degradation is from the cheap speaker on the board,
+    or from the compression algorithms.
+    """
+    player = Player(af, backends=backends)
+    try:
+        player.start()
+        player.wait()
     finally:
-        device.close()
+        player.close()
+
+
+# Recording format: mono, 16 bit. 48 kHz is native rate of most devices, and is exactly 6 * OUTPUT_RATE.
+RECORD_RATE = 48000
+RECORD_MAX_S = 300
+
+
+@dataclasses.dataclass(frozen=True)
+class CaptureDeviceInfo:
+    """Audio input device. device_id of None means system default."""
+    name: str
+    device_id: object
+
+
+def list_capture_devices(backends: Optional[list[miniaudio.Backend]] = None) -> list[CaptureDeviceInfo]:
+    """Audio input devices, system default first"""
+    result = [CaptureDeviceInfo(name='System default', device_id=None)]
+    try:
+        result += [CaptureDeviceInfo(name=dev['name'], device_id=dev['id'])
+                   for dev in miniaudio.Devices(backends=backends).get_captures()]
+    except miniaudio.MiniaudioError as err:
+        logging.warning(f'Cannot list audio input devices: {err}')
+    return result
+
+
+class Recorder:
+    """
+    Record from audio input in background (mono, 16 bit, RECORD_RATE).
+    Call start(), poll "duration_s" / "full" (e.g. from GUI timer), then stop() to get the data.
+    """
+
+    def __init__(self, device: Optional[CaptureDeviceInfo] = None,
+                 backends: Optional[list[miniaudio.Backend]] = None, max_duration_s: Optional[float] = None) -> None:
+        self._device_info = device
+        self._backends = backends
+        self._max_frames = int((RECORD_MAX_S if max_duration_s is None else max_duration_s) * RECORD_RATE)
+        self._device: Optional[miniaudio.CaptureDevice] = None
+        # Audio thread appends, GUI thread reads: protect with lock
+        self._lock = threading.Lock()
+        self._chunks: list[bytes] = []
+        self._frames = 0
+
+    def _generator(self) -> Generator[None, bytes | array.array[int], None]:
+        while True:
+            data = yield
+            raw = data.tobytes() if isinstance(data, array.array) else bytes(data)
+            with self._lock:
+                room = (self._max_frames - self._frames) * 2
+                if room > 0:
+                    chunk = raw[:room]
+                    self._chunks.append(chunk)
+                    self._frames += len(chunk) // 2
+
+    def start(self) -> None:
+        name = self._device_info.name if self._device_info else 'System default'
+        logging.info(f'Recording from {name!a} ({RECORD_RATE} Hz, 16 bit, mono)')
+        try:
+            self._device = miniaudio.CaptureDevice(
+                input_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=RECORD_RATE,
+                device_id=self._device_info.device_id if self._device_info else None,
+                backends=self._backends, app_name='soundplay_2')
+            stream = self._generator()
+            next(stream)
+            self._device.start(stream)
+        except miniaudio.MiniaudioError as err:
+            self._close_device()
+            raise AudioError(f'Cannot start recording from {name!a}: {err}') from err
+
+    @property
+    def duration_s(self) -> float:
+        with self._lock:
+            return self._frames / RECORD_RATE
+
+    @property
+    def full(self) -> bool:
+        """Maximum duration reached, nothing more is recorded"""
+        with self._lock:
+            return self._frames >= self._max_frames
+
+    def _close_device(self) -> None:
+        if self._device is not None:
+            self._device.close()
+            self._device = None
+
+    def stop(self) -> bytes:
+        """Stop recording, return recorded data (16-bit signed little-endian mono samples)"""
+        self._close_device()
+        with self._lock:
+            data = b''.join(self._chunks)
+        logging.info(f'Recorded {len(data) // 2 / RECORD_RATE:.2f}s')
+        return data
+
+
+def recordings_dir() -> str:
+    """Directory where all recordings are kept (never cleaned up by this program)"""
+    path = os.path.join(tempfile.gettempdir(), 'sp2_recordings')
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def save_recording(data: bytes, directory: Optional[str] = None) -> str:
+    """Save 16-bit mono RECORD_RATE samples as WAV file named after current date and time; return its path"""
+    directory = directory or recordings_dir()
+    base = 'recording_' + datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+    path = os.path.join(directory, base + '.wav')
+    counter = 2
+    while os.path.exists(path):
+        path = os.path.join(directory, f'{base}_{counter}.wav')
+        counter += 1
+    with wave.Wave_write(path) as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RECORD_RATE)
+        w.writeframes(data)
+    logging.info(f'Saved recording to {path!a}')
+    return path
 
 
 def _unwrapped_main() -> None:

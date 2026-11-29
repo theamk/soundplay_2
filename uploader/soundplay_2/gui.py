@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from contextlib import suppress
 import logging
 from pathlib import Path
@@ -21,6 +22,7 @@ from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from . import audio
 from .connection import BoardConnection, BoardError, list_serial_ports
 from .memory import FileFormatError, MemoryContents, default_trigger
+from .record_dialog import ask_recording
 from .trigger_dialog import ask_trigger
 from .uploader import BoardChanged, Uploader
 
@@ -173,6 +175,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         edit_bar = ttk.Frame(middle)
         edit_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(4, 4))
         ttk.Button(edit_bar, text="Add File", command=self._on_add_file).pack(side=tk.LEFT)
+        ttk.Button(edit_bar, text="Record File", command=self._on_record_file).pack(side=tk.LEFT, padx=(6, 0))
         self.unsaved_label = ttk.Label(edit_bar, text="", foreground="red")
         self.unsaved_label.pack(side=tk.LEFT, padx=12)
         # Packed right-to-left, so they show up as "Edit", "Add trigger", "Remove"
@@ -391,6 +394,15 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         )
         if not names:
             return
+        self._add_files(names)
+
+    def _on_record_file(self) -> None:
+        path = ask_recording(self.root)
+        if path is not None:
+            self._add_files([path])
+
+    def _add_files(self, names: Sequence[str]) -> None:
+        """Convert files and add them as tracks"""
         track_count = len(self._uploader.memory.tracks)
         try:
             for filename in names:

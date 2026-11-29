@@ -128,6 +128,25 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertEqual(self.tree_labels()[-1], 'Track 8: beep')
         self.assertEqual(self.selected(), (7, None))
 
+    def test_record_file(self) -> None:
+        """Recording is added as a track, same as Add File"""
+        wav = self.tmp / 'recording_2026-01-02_03-04-05.wav'
+        from test.test_audio import tone, write_wav  # pylint: disable=import-outside-toplevel
+        write_wav(wav, [tone(440, 48000, duration=0.5)], 48000)
+        with mock.patch.object(gui, 'ask_recording', return_value=str(wav)):
+            self.gui._on_record_file()  # pylint: disable=protected-access
+        self.assertEqual(len(self.memory.tracks), 8)
+        self.assertEqual((self.memory.tracks[7].name, self.memory.tracks[7].size),
+                         ('recording_2026-01-02_03-04-05.wav', 4000))
+        self.assertEqual(self.selected(), (7, None))
+        self.assertTrue(self.unsaved)
+
+    def test_record_file_cancel(self) -> None:
+        with mock.patch.object(gui, 'ask_recording', return_value=None):
+            self.gui._on_record_file()  # pylint: disable=protected-access
+        self.assertEqual(self.memory, self.orig)
+        self.assertFalse(self.unsaved)
+
     def test_add_multiple_files(self) -> None:
         names = []
         for i in range(3):
