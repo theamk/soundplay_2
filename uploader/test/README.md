@@ -23,6 +23,9 @@ make tests
   - Re-creating `sample-data/example*.sp2mem` byte-for-byte from `sine:` sources
   - Reading, modifying triggers, appending/replacing tracks, `--dump-json`, `--download-all`
   - Error handling for invalid arguments and truncated files
+- **test_gui.py**: GUI track editing (Add File / Edit / Add trigger / Remove), using a hidden
+  window with mocked dialogs. Needs a display and is skipped without one; on a headless machine
+  run `xvfb-run -a make tests`.
 
 The tests need `sample-data/example1.sp2mem` and `sample-data/example2.sp2mem`. Both contain the
 same 7 sine tracks; example1 uses default triggers, example2 is made from it with:

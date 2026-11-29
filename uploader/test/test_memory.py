@@ -276,14 +276,14 @@ class TestMemoryContentsBuild(unittest.TestCase):
         with self.assertRaises(AssertionError):
             mem.with_track_triggers(1, ())
 
-    def test_from_tracks_gap_warning(self) -> None:
+    def test_from_tracks_gap(self) -> None:
         tracks = [
             MemoryTrackEntry(track_type=TRACK_RAW8U, start=256, size=10),
             MemoryTrackEntry(track_type=TRACK_RAW8U, start=1024, size=10),
         ]
         mem = MemoryContents.from_tracks(tracks)
-        self.assertEqual(len(mem.warnings), 1)
-        self.assertIn('Empty space before track 1', mem.warnings[0])
+        self.assertEqual(mem.warnings, ())
+        self.assertEqual(mem.used_bytes(), 1024 + 256)
 
     def test_from_tracks_overlap(self) -> None:
         tracks = [
@@ -293,9 +293,76 @@ class TestMemoryContentsBuild(unittest.TestCase):
         with self.assertRaises(FileFormatError):
             MemoryContents.from_tracks(tracks)
 
-    def test_from_tracks_bad_header_len(self) -> None:
-        with self.assertRaises(FileFormatError):
-            MemoryContents.from_tracks([MemoryTrackEntry(track_type=TRACK_RAW8U, start=768, size=10)])
+    def test_from_tracks_header_len(self) -> None:
+        """Header is 256 bytes if first track starts right after it, otherwise 512"""
+        for start, header_len in [(256, 256), (512, 512), (768, 512), (8448, 512)]:
+            with self.subTest(start=start):
+                mem = MemoryContents.from_tracks([MemoryTrackEntry(track_type=TRACK_RAW8U, start=start, size=10)])
+                self.assertEqual(mem.warnings, ())
+                self.assertEqual(len(mem.render_header()), header_len)
+                parsed = MemoryContents.from_header(mem.render_header())
+                self.assertEqual(parsed.tracks, mem.tracks)
+                self.assertEqual(parsed.warnings, ())
+
+    def make_three_tracks(self) -> MemoryContents:
+        mem = MemoryContents()
+        for name, size, fill in [('one', 300, 0x11), ('two', 10, 0x22), ('three', 20, 0x33)]:
+            mem, _ = mem.with_track(make_audio(name, size, fill))
+        return mem
+
+    def test_with_track_name(self) -> None:
+        mem = self.make_three_tracks()
+        mem2, modified = mem.with_track_name(1, 'Café menu')
+        self.assertTrue(modified)
+        self.assertEqual([t.name for t in mem2.tracks], ['one', 'Café menu', 'three'])
+        self.assertEqual([t.name for t in mem.tracks], ['one', 'two', 'three'])
+        # Everything else unchanged
+        self.assertEqual(dataclasses.replace(mem2.tracks[1], name='two', origin=mem.tracks[1].origin), mem.tracks[1])
+        # Survives round-trip, including origin name
+        self.assertEqual(MemoryContents.from_raw(mem2.render()), mem2)
+
+        mem3, modified = mem2.with_track_name(1, 'Café menu')
+        self.assertFalse(modified)
+        self.assertEqual(mem3, mem2)
+
+        mem4, _ = mem.with_track_name(0, '')
+        self.assertEqual(mem4.tracks[0].name, '')
+
+    def test_with_track_name_errors(self) -> None:
+        mem = self.make_three_tracks()
+        with self.assertRaises(HeaderTooLarge):
+            mem.with_track_name(0, 'x' * 300)
+        with self.assertRaises(AssertionError):
+            mem.with_track_name(3, 'x')
+
+    def test_without_track(self) -> None:
+        mem = self.make_three_tracks()
+        data = mem.render()
+        for idx in range(3):
+            with self.subTest(idx=idx):
+                new = mem.without_track(idx)
+                expected = [t for i, t in enumerate(mem.tracks) if i != idx]
+                self.assertEqual(list(new.tracks), expected)
+                self.assertEqual(new.warnings, ())
+                # Data of remaining tracks does not move
+                new_data = new.render()
+                for track in new.tracks:
+                    self.assertEqual(new_data[track.start:track.start + track.size],
+                                     data[track.start:track.start + track.size])
+                self.assertEqual(MemoryContents.from_raw(new_data), new)
+
+        # New tracks are appended after the last one, hole stays unused
+        new, idx = mem.without_track(1).with_track(make_audio('four', 10))
+        self.assertEqual(idx, 2)
+        self.assertEqual(new.tracks[2].start, mem.tracks[2].start + 256)
+
+        # Removing everything results in empty memory
+        empty = mem.without_track(0).without_track(0).without_track(0)
+        self.assertEqual(empty.tracks, ())
+        self.assertEqual(len(empty.render_header()), HEADER_MIN_LEN)
+
+        with self.assertRaises(AssertionError):
+            mem.without_track(3)
 
     def test_debug_info(self) -> None:
         mem, _ = MemoryContents().with_track(make_audio('one', 8000), triggers=[Trigger(FALL_A, 0x4)])
@@ -360,7 +427,7 @@ class TestMemoryContentsParse(unittest.TestCase):
 
     def make_memory(self, header_size: int = HEADER_MIN_LEN) -> MemoryContents:
         mem, _ = MemoryContents().with_track(make_audio('one', 300, fill=0x11), header_size=header_size)
-        mem, _ = mem.with_track(make_audio('Привет', 10, fill=0x22),
+        mem, _ = mem.with_track(make_audio('Café', 10, fill=0x22),
                                 triggers=[Trigger.from_string('FALL_B,REPEAT=X5,AUX_OUT=BLINK')])
         mem, _ = mem.with_track(make_audio('', 5000, fill=0x33), triggers=())
         return mem

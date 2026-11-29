@@ -243,6 +243,43 @@ class Uploader:
         else:
             self.logger.info(f'Triggers for track {track_num + 1} were already set')
 
+    def rename_track(self, track_num: int, name: str) -> None:
+        """
+        Rename the track. Raises HeaderTooLarge if the new name does not fit.
+
+        Does not write anything until apply_changes() is called.
+        """
+        old_name = self.memory.tracks[track_num].name
+        self.memory, modified = self.memory.with_track_name(track_num, name)
+        if modified:
+            self.logger.info(f'Renamed track [{track_num + 1}] from {old_name!r} to {name!r}')
+            self.need_update = True
+
+    def remove_track(self, track_num: int) -> None:
+        """
+        Remove the track; later tracks are renumbered. Data of other tracks stays in place.
+
+        Does not write anything until apply_changes() is called.
+        """
+        track = self.memory.tracks[track_num]
+        self.memory = self.memory.without_track(track_num)
+        self.logger.info(f'Removed track [{track_num + 1}]: {track}')
+        self.need_update = True
+        # Track indices after the removed one shift down by one
+        self.need_update_tracks[:] = [
+            idx - 1 if idx > track_num else idx for idx in self.need_update_tracks if idx != track_num]
+
+    def remove_trigger(self, track_num: int, trigger_num: int) -> None:
+        """
+        Remove a single trigger from the track.
+
+        Does not write anything until apply_changes() is called.
+        """
+        triggers = list(self.memory.tracks[track_num].triggers)
+        removed = triggers.pop(trigger_num)
+        self.logger.info(f'Removing trigger {trigger_num + 1} ({removed}) from track [{track_num + 1}]')
+        self.set_triggers(track_num, tuple(triggers))
+
     def _send_block(
         self,
         conn: BoardConnection,

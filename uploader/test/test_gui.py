@@ -1,0 +1,304 @@
+# Copyright (C) 2026 theamk
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+Tests for GUI track editing (soundplay_2.gui).
+
+Creates real (hidden) Tk window, but replaces dialogs with mocks. Needs a display;
+tests are skipped if there is none (use "xvfb-run make tests" on headless machines).
+
+Run from uploader/ directory with "make tests".
+"""
+
+import logging
+from pathlib import Path
+import tempfile
+import tkinter as tk
+from typing import Any, Optional
+import unittest
+from unittest import mock
+
+from soundplay_2 import gui
+from soundplay_2.memory import MemoryContents
+
+SAMPLE_DATA = Path(__file__).resolve().parents[2] / 'sample-data'
+EXAMPLE2 = SAMPLE_DATA / 'example2.sp2mem'
+
+
+def _make_root() -> Optional[tk.Tk]:
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return None
+    root.withdraw()
+    return root
+
+
+class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-methods
+
+    def setUp(self) -> None:
+        root = _make_root()
+        if root is None:
+            self.skipTest('No display available')
+        self.root = root
+        self.addCleanup(self.root.destroy)
+        # GUI attaches log handler to root logger; remove it, as its widget will be destroyed
+        handlers_before = list(logging.getLogger().handlers)
+        self.addCleanup(lambda: logging.getLogger().handlers.__setitem__(slice(None), handlers_before))
+
+        tmpdir = tempfile.TemporaryDirectory(prefix='sp2test-')  # pylint: disable=consider-using-with
+        self.addCleanup(tmpdir.cleanup)
+        self.tmp = Path(tmpdir.name)
+
+        self.gui = gui.SoundplayGui(self.root)
+        self.gui.load_sp2mem(str(EXAMPLE2))
+        self.orig = MemoryContents.from_raw(EXAMPLE2.read_bytes())
+
+        # Any unexpected dialog fails the test
+        for name in ['showerror', 'showinfo', 'askyesno']:
+            patcher = mock.patch.object(gui.messagebox, name, side_effect=AssertionError(f'Unexpected {name}'))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @property
+    def memory(self) -> MemoryContents:
+        return self.gui._uploader.memory  # pylint: disable=protected-access
+
+    def select(self, track_idx: int, trigger_idx: Optional[int] = None) -> None:
+        items = [item for item, pos in self.gui._tree_items.items()  # pylint: disable=protected-access
+                 if pos == (track_idx, trigger_idx) and self.gui.tree.item(item, 'text') != '(no triggers)']
+        self.assertEqual(len(items), 1)
+        self.gui.tree.selection_set(items[0])
+        self.root.update()
+
+    def selected(self) -> Optional[tuple[int, Optional[int]]]:
+        selection = self.gui.tree.selection()
+        self.assertLessEqual(len(selection), 1)
+        return self.gui._tree_items[selection[0]] if selection else None  # pylint: disable=protected-access
+
+    def tree_labels(self) -> list[str]:
+        return [str(self.gui.tree.item(item, 'text')) for item in self.gui.tree.get_children()]
+
+    @staticmethod
+    def dialog(name: str, **kwargs: Any) -> Any:
+        target = gui.simpledialog if name == 'askstring' else gui.messagebox
+        return mock.patch.object(target, name, **kwargs)
+
+    # Add File
+
+    def test_add_file(self) -> None:
+        raw = self.tmp / 'beep.raw8u'
+        raw.write_bytes(b'\x80' * 1000)
+        with mock.patch.object(gui.filedialog, 'askopenfilenames', return_value=(str(raw),)):
+            self.gui._on_add_file()  # pylint: disable=protected-access
+        self.assertEqual(len(self.memory.tracks), 8)
+        self.assertEqual(self.memory.tracks[:7], self.orig.tracks)
+        self.assertEqual(self.memory.tracks[7].name, 'beep')
+        self.assertEqual(self.memory.tracks[7].size, 1000)
+        self.assertEqual(self.tree_labels()[-1], 'Track 8: beep')
+        self.assertEqual(self.selected(), (7, None))
+
+    def test_add_multiple_files(self) -> None:
+        names = []
+        for i in range(3):
+            raw = self.tmp / f'f{i}.raw8u'
+            raw.write_bytes(b'\x80' * 100)
+            names.append(str(raw))
+        with mock.patch.object(gui.filedialog, 'askopenfilenames', return_value=tuple(names)):
+            self.gui._on_add_file()  # pylint: disable=protected-access
+        self.assertEqual([t.name for t in self.memory.tracks[7:]], ['f0', 'f1', 'f2'])
+        self.assertEqual(self.selected(), (9, None))
+
+    def test_add_file_cancel(self) -> None:
+        with mock.patch.object(gui.filedialog, 'askopenfilenames', return_value=()):
+            self.gui._on_add_file()  # pylint: disable=protected-access
+        self.assertEqual(self.memory, self.orig)
+
+    def test_add_file_errors(self) -> None:
+        long_name = self.tmp / ('x' * 240 + '.raw8u')
+        long_name.write_bytes(b'\x80' * 100)
+        not_audio = self.tmp / 'not-audio.wav'
+        not_audio.write_text('hello', encoding='utf-8')
+        for path, message in [(long_name, 'Header too large'), (not_audio, 'Could not convert'),
+                              (self.tmp / 'missing.raw8u', 'No such file')]:
+            with self.subTest(path.name[:20]):
+                with mock.patch.object(gui.filedialog, 'askopenfilenames', return_value=(str(path),)), \
+                        self.dialog('showerror') as showerror:
+                    self.gui._on_add_file()  # pylint: disable=protected-access
+                showerror.assert_called_once()
+                self.assertIn(message, showerror.call_args.args[1])
+                self.assertEqual(self.memory.tracks, self.orig.tracks)
+
+    # Edit
+
+    def test_rename(self) -> None:
+        self.select(1)
+        with self.dialog('askstring', return_value='Renamed track') as askstring:
+            self.gui._on_edit()  # pylint: disable=protected-access
+        self.assertEqual(askstring.call_args.kwargs['initialvalue'], 'sine:400,1')
+        self.assertEqual([t.name for t in self.memory.tracks][:3], ['sine:200,1', 'Renamed track', 'sine:600,1'])
+        self.assertEqual(self.tree_labels()[1], 'Track 2: Renamed track')
+        self.assertEqual(self.selected(), (1, None))
+        self.assertTrue(self.gui._uploader.need_update)  # pylint: disable=protected-access
+
+        # Saved file has new name, and nothing else changed
+        out = self.tmp / 'out.sp2mem'
+        with mock.patch.object(gui.filedialog, 'asksaveasfilename', return_value=str(out)):
+            self.gui._on_save_sp2mem()  # pylint: disable=protected-access
+        saved = MemoryContents.from_raw(out.read_bytes())
+        self.assertEqual(saved, self.memory)
+        self.assertEqual(saved.render()[256:], EXAMPLE2.read_bytes()[256:])
+
+    def test_rename_cancel(self) -> None:
+        self.select(1)
+        with self.dialog('askstring', return_value=None):
+            self.gui._on_edit()  # pylint: disable=protected-access
+        self.assertEqual(self.memory, self.orig)
+        self.assertFalse(self.gui._uploader.need_update)  # pylint: disable=protected-access
+
+    def test_rename_too_long(self) -> None:
+        self.select(1)
+        with self.dialog('askstring', return_value='x' * 300), self.dialog('showerror') as showerror:
+            self.gui._on_edit()  # pylint: disable=protected-access
+        showerror.assert_called_once()
+        self.assertIn('Header too large', showerror.call_args.args[1])
+        self.assertEqual(self.memory, self.orig)
+
+    def test_edit_trigger(self) -> None:
+        self.select(4, 1)
+        with self.dialog('showerror') as showerror:
+            self.gui._on_edit()  # pylint: disable=protected-access
+        showerror.assert_called_once()
+        self.assertIn('Trigger editing not implemented yet', showerror.call_args.args[1])
+        self.assertEqual(self.memory, self.orig)
+
+    # Add trigger
+
+    def test_add_trigger(self) -> None:
+        for pos in [(2, None), (2, 0)]:
+            with self.subTest(pos=pos):
+                self.select(*pos)
+                with self.dialog('showerror') as showerror:
+                    self.gui._on_add_trigger()  # pylint: disable=protected-access
+                showerror.assert_called_once()
+                self.assertIn('Trigger editing not implemented yet', showerror.call_args.args[1])
+                self.assertEqual(self.memory, self.orig)
+
+    # Remove
+
+    def test_remove_track(self) -> None:
+        self.select(1)
+        with self.dialog('askyesno', return_value=True) as askyesno:
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertIn('Remove track 2 (sine:400,1)?', askyesno.call_args.args[1])
+        self.assertEqual(list(self.memory.tracks), [t for i, t in enumerate(self.orig.tracks) if i != 1])
+        self.assertEqual(self.memory.warnings, ())
+        self.assertEqual(self.tree_labels()[:2], ['Track 1: sine:200,1', 'Track 2: sine:600,1'])
+        self.assertEqual(len(self.tree_labels()), 6)
+        # Next track is selected
+        self.assertEqual(self.selected(), (1, None))
+
+    def test_remove_last_and_all_tracks(self) -> None:
+        with self.dialog('askyesno', return_value=True):
+            self.select(6)
+            self.gui._on_remove()  # pylint: disable=protected-access
+            self.assertEqual(self.selected(), (5, None))
+            for remaining in range(6, 0, -1):
+                self.select(0)
+                self.gui._on_remove()  # pylint: disable=protected-access
+                self.assertEqual(len(self.memory.tracks), remaining - 1)
+        self.assertEqual(self.memory.tracks, ())
+        self.assertEqual(self.tree_labels(), [])
+        self.assertIsNone(self.selected())
+
+    def test_remove_track_cancel(self) -> None:
+        self.select(1)
+        with self.dialog('askyesno', return_value=False):
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(self.memory, self.orig)
+
+    def test_remove_trigger(self) -> None:
+        self.select(4, 1)
+        with self.dialog('askyesno', return_value=True) as askyesno:
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertIn('Remove trigger 2 (FALL_D,REPEAT=FOREVER,PAUSE=S_1_0) from track 5 (sine:1200,1)?',
+                      askyesno.call_args.args[1])
+        self.assertEqual([str(t) for t in self.memory.tracks[4].triggers], ['EVENT_1'])
+        self.assertEqual([t for i, t in enumerate(self.memory.tracks) if i != 4],
+                         [t for i, t in enumerate(self.orig.tracks) if i != 4])
+        self.assertEqual(self.selected(), (4, None))
+
+    def test_remove_only_trigger(self) -> None:
+        self.select(0, 0)
+        with self.dialog('askyesno', return_value=True):
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(self.memory.tracks[0].triggers, ())
+        track_item = self.gui.tree.get_children()[0]
+        children = self.gui.tree.get_children(track_item)
+        self.assertEqual([self.gui.tree.item(c, 'text') for c in children], ['(no triggers)'])
+
+        # Placeholder acts as the track
+        self.gui.tree.selection_set(children[0])
+        with self.dialog('askyesno', return_value=True) as askyesno:
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertIn('Remove track 1 (sine:200,1)?', askyesno.call_args.args[1])
+        self.assertEqual(len(self.memory.tracks), 6)
+
+    def test_remove_trigger_cancel(self) -> None:
+        self.select(4, 1)
+        with self.dialog('askyesno', return_value=False):
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(self.memory, self.orig)
+
+    # Misc
+
+    def test_nothing_selected(self) -> None:
+        for handler in ['_on_edit', '_on_add_trigger', '_on_remove']:
+            with self.subTest(handler):
+                self.gui.tree.selection_set(())
+                with self.dialog('showerror') as showerror:
+                    getattr(self.gui, handler)()
+                showerror.assert_called_once()
+                self.assertIn('Select a track or a trigger first', showerror.call_args.args[1])
+
+    def test_nothing_loaded(self) -> None:
+        """Placeholder tree before anything is loaded is not editable"""
+        gui2 = gui.SoundplayGui(self.root)
+        gui2.tree.selection_set(gui2.tree.get_children()[0])
+        with self.dialog('showerror') as showerror:
+            gui2._on_remove()  # pylint: disable=protected-access
+        self.assertIn('Select a track or a trigger first', showerror.call_args.args[1])
+
+    def test_add_after_remove_keeps_pending_upload(self) -> None:
+        """Track index of pending upload is updated when an earlier track is removed"""
+        raw = self.tmp / 'beep.raw8u'
+        raw.write_bytes(b'\x80' * 1000)
+        with mock.patch.object(gui.filedialog, 'askopenfilenames', return_value=(str(raw),)):
+            self.gui._on_add_file()  # pylint: disable=protected-access
+        uploader = self.gui._uploader  # pylint: disable=protected-access
+        self.assertEqual(uploader.need_update_tracks, [7])
+
+        with self.dialog('askyesno', return_value=True):
+            self.select(0)
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(uploader.need_update_tracks, [6])
+        self.assertEqual(self.memory.tracks[6].name, 'beep')
+
+        with self.dialog('askyesno', return_value=True):
+            self.select(6)
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(uploader.need_update_tracks, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

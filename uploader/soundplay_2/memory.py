@@ -307,14 +307,13 @@ class MemoryContents:
 
     @staticmethod
     def _header_len_from_tracks(tracks: list[MemoryTrackEntry]) -> int:
-        if not tracks:
+        """
+        Header is small if first track starts right after it, otherwise large (followed by unused space,
+        e.g. if first track was removed). Firmware does not care, it always reads the same amount.
+        """
+        if not tracks or min(track.start for track in tracks) == HEADER_MIN_LEN:
             return HEADER_MIN_LEN
-        header_len = min(track.start for track in tracks)
-        if header_len not in (HEADER_MIN_LEN, HEADER_MAX_LEN):
-            raise FileFormatError(
-                f'Invalid header size inferred from tracks: {header_len}, '
-                f'expected {HEADER_MIN_LEN} or {HEADER_MAX_LEN}')
-        return header_len
+        return HEADER_MAX_LEN
 
     def used_bytes(self) -> int:
         """Return total used bytes including header and padded track payloads."""
@@ -393,6 +392,33 @@ class MemoryContents:
                 new_tracks.append(dataclasses.replace(track, triggers=trigger_tuple))
         assert 0 <= track_idx < len(self.tracks), f'Cannot change triggers for track {track_idx} - not found'
         return MemoryContents.from_tracks(new_tracks), modified
+
+    def with_track_name(self, track_idx: int, name: str) -> tuple["MemoryContents", bool]:
+        """
+        Rename the track. Return (new_contents, modified) value.
+        Raises if given track does not exist, or if new name does not fit in header.
+        """
+        assert 0 <= track_idx < len(self.tracks), f'Cannot rename track {track_idx} - not found'
+        track = self.tracks[track_idx]
+        if track.name == name:
+            return self, False
+        origin = dataclasses.replace(track.origin, name=name) if track.origin else None
+        new_tracks = list(self.tracks)
+        new_tracks[track_idx] = dataclasses.replace(track, name=name, origin=origin)
+        updated = MemoryContents.from_tracks(new_tracks)
+        # Validate that new title still fits before first data block.
+        updated.render_header()
+        return updated, True
+
+    def without_track(self, track_idx: int) -> "MemoryContents":
+        """
+        Remove the track. Remaining tracks keep their data location, so there will be unused space
+        in place of removed track (except for the last track); and later tracks will be renumbered.
+        Raises if given track does not exist.
+        """
+        assert 0 <= track_idx < len(self.tracks), f'Cannot remove track {track_idx} - not found'
+        new_tracks = [t for idx, t in enumerate(self.tracks) if idx != track_idx]
+        return MemoryContents.from_tracks(new_tracks)
 
     def render_header(self) -> bytes:
         """Generate byte representation of header """
@@ -614,12 +640,10 @@ class MemoryContents:
 
         header_len = cls._header_len_from_tracks(tracks)
         pos = header_len
-        for idx, track in sorted(enumerate(tracks), key=lambda x: x[1].start):
+        # Unused space between tracks is fine (e.g. after a track was removed), but tracks may not overlap.
+        for track in sorted(tracks, key=lambda x: x.start):
             if pos > track.start:
                 raise FileFormatError(f'Intersecting track: {pos=}, found {track!a}')
-            if pos != track.start:
-                warnings.append(
-                    f'Empty space before track {idx}: {track.start-pos} bytes at offset {pos}')
             pos = track.start + track.size_with_padding()
 
         summary = f'{len(tracks)} tracks, {(pos + 1023) // 1024}KB used'

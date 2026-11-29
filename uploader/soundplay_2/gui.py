@@ -13,7 +13,7 @@ from contextlib import suppress
 import logging
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import audio
 from .connection import BoardConnection, BoardError
@@ -59,6 +59,8 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._conn: BoardConnection | None = None
         self._conn_port: str | None = None
         self._uploader_raw_file: str | None = None
+        # Tree item id -> (track index, trigger index or None if item is a track)
+        self._tree_items: dict[str, tuple[int, int | None]] = {}
 
         self._build_layout()
         self._apply_min_window_size()
@@ -114,6 +116,15 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         # Middle section.
         middle = ttk.LabelFrame(outer, text="Tracks and triggers")
         middle.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        # Editing buttons below the tree: "Add File" on the left, the rest right-aligned.
+        edit_bar = ttk.Frame(middle)
+        edit_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(4, 4))
+        ttk.Button(edit_bar, text="Add File", command=self._on_add_file).pack(side=tk.LEFT)
+        # Packed right-to-left, so they show up as "Edit", "Add trigger", "Remove"
+        ttk.Button(edit_bar, text="Remove", command=self._on_remove).pack(side=tk.RIGHT)
+        ttk.Button(edit_bar, text="Add trigger", command=self._on_add_trigger).pack(side=tk.RIGHT, padx=6)
+        ttk.Button(edit_bar, text="Edit", command=self._on_edit).pack(side=tk.RIGHT)
 
         self.tree = ttk.Treeview(middle, columns=("details",), show="tree headings")
         self.tree.heading("#0", text="Item")
@@ -197,9 +208,12 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._uploader.read_mem(filename)
         self._uploader_raw_file = filename
 
-    def set_memory_contents(self, memory: MemoryContents) -> None:
-        """Populate tree from memory model."""
+    def set_memory_contents(self, memory: MemoryContents, select: tuple[int, int | None] | None = None) -> None:
+        """Populate tree from memory model, optionally selecting (track index, trigger index or None)."""
         self.tree.delete(*self.tree.get_children())
+        self._tree_items.clear()
+        # Reverse of _tree_items, but without placeholders
+        item_by_pos: dict[tuple[int, int | None], str] = {}
 
         for idx, track in enumerate(memory.tracks, start=1):
             track_node = self.tree.insert(
@@ -211,21 +225,34 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
                     f"compression={track.compression.name}, duration={track.duration_s:.2f}s",
                 ),
             )
+            self._tree_items[track_node] = (idx - 1, None)
+            item_by_pos[(idx - 1, None)] = track_node
 
             if track.triggers:
                 for trig_idx, trig in enumerate(track.triggers, start=1):
-                    self.tree.insert(
+                    trig_node = self.tree.insert(
                         track_node,
                         tk.END,
                         text=f"Trigger {trig_idx}",
                         values=(str(trig),),
                     )
+                    self._tree_items[trig_node] = (idx - 1, trig_idx - 1)
+                    item_by_pos[(idx - 1, trig_idx - 1)] = trig_node
             else:
-                self.tree.insert(track_node, tk.END, text="(no triggers)", values=("",))
+                # Placeholder acts as the track itself
+                placeholder = self.tree.insert(track_node, tk.END, text="(no triggers)", values=("",))
+                self._tree_items[placeholder] = (idx - 1, None)
+
+        if select is not None and select in item_by_pos:
+            item_id = item_by_pos[select]
+            self.tree.see(item_id)
+            self.tree.selection_set(item_id)
+            self.tree.focus(item_id)
 
     def _populate_demo_tree(self) -> None:
         """Initial placeholder content until real memory contents are loaded."""
         self.tree.delete(*self.tree.get_children())
+        self._tree_items.clear()
         node = self.tree.insert("", tk.END, text="No tracks loaded", values=("Use Read info or load sp2mem",))
         self.tree.insert(node, tk.END, text="Trigger", values=("-",))
 
@@ -249,6 +276,83 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         if port not in ports:
             self.port_combo["values"] = ports + [port]
         self.serial_port.set(port)
+
+    def _selected_item(self) -> tuple[int, int | None] | None:
+        """Return (track index, trigger index or None) for selected tree item, show error if none."""
+        selection = self.tree.selection()
+        pos = self._tree_items.get(selection[0]) if selection else None
+        if pos is None:
+            messagebox.showerror("Nothing selected", "Select a track or a trigger first")
+        return pos
+
+    def _on_add_file(self) -> None:
+        names = filedialog.askopenfilenames(
+            title="Select audio files to add",
+            filetypes=[
+                ("Audio and RAW", "*.wav *.mp3 *.ogg *.flac *.raw8u"),
+                ("All files", "*"),
+            ],
+        )
+        if not names:
+            return
+        try:
+            for filename in names:
+                self._uploader.append_file(audio.read_one_file(filename))
+        except (FileFormatError, audio.AudioError, OSError) as err:
+            messagebox.showerror("Add file failed", str(err))
+            self.logger.error("Add file failed: %s", err)
+        # Show tracks added so far, even if a later file failed
+        self.set_memory_contents(self._uploader.memory, select=(len(self._uploader.memory.tracks) - 1, None))
+
+    def _on_edit(self) -> None:
+        pos = self._selected_item()
+        if pos is None:
+            return
+        track_idx, trigger_idx = pos
+        if trigger_idx is not None:
+            messagebox.showerror("Edit trigger", "Trigger editing not implemented yet")
+            return
+
+        old_name = self._uploader.memory.tracks[track_idx].name
+        new_name = simpledialog.askstring(
+            "Rename track", f"New name for track {track_idx + 1}:", initialvalue=old_name, parent=self.root)
+        if new_name is None:
+            return
+        try:
+            self._uploader.rename_track(track_idx, new_name)
+        except FileFormatError as err:
+            messagebox.showerror("Rename failed", str(err))
+            self.logger.error("Rename failed: %s", err)
+            return
+        self.set_memory_contents(self._uploader.memory, select=pos)
+
+    def _on_add_trigger(self) -> None:
+        if self._selected_item() is None:
+            return
+        messagebox.showerror("Add trigger", "Trigger editing not implemented yet")
+
+    def _on_remove(self) -> None:
+        pos = self._selected_item()
+        if pos is None:
+            return
+        track_idx, trigger_idx = pos
+        track = self._uploader.memory.tracks[track_idx]
+        track_desc = f"track {track_idx + 1} ({track.name or '(name missing)'})"
+
+        if trigger_idx is None:
+            if not messagebox.askyesno("Remove track", f"Remove {track_desc}?"):
+                return
+            self._uploader.remove_track(track_idx)
+            remaining = len(self._uploader.memory.tracks)
+            select = (min(track_idx, remaining - 1), None) if remaining else None
+        else:
+            trigger = track.triggers[trigger_idx]
+            if not messagebox.askyesno(
+                    "Remove trigger", f"Remove trigger {trigger_idx + 1} ({trigger}) from {track_desc}?"):
+                return
+            self._uploader.remove_trigger(track_idx, trigger_idx)
+            select = (track_idx, None)
+        self.set_memory_contents(self._uploader.memory, select=select)
 
     def _on_read_info(self) -> None:
         self.read_info()
