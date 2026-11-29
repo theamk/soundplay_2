@@ -48,9 +48,42 @@
 // 1000 is ~63mS
 #define RX_TIMEOUT      1000
 
+// UART1 and its output functions are implemented here, instead of using FwLib's fw_uart.c: SDCC links
+// whole object files, and fw_uart.c is ~1.6KB (most of it unused, plus run-time 32-bit division to
+// compute the timer reload value). Functions keep FwLib names/signatures, so fw_uart.c is never linked.
+
+#define UART_BAUDRATE   115200UL
+// Timer1 in 1T mode, 16-bit auto-reload: same formula as FwLib's UART_Timer_InitValueCalculate,
+// but computed at compile time. With 16.384MHz clock, 0x10000 - 35 = 0xFFDD.
+#define UART_TIMER_RELOAD   (0x10000UL - ((uint32_t)__CONF_FOSC / (4UL * UART_BAUDRATE)))
+
 void UART1_Init() {
-  UART1_Config8bitUart(UART1_BaudSource_Timer1, HAL_State_ON, 115200);
+  // Same register setup as FwLib UART1_Config8bitUart(UART1_BaudSource_Timer1, HAL_State_ON, 115200)
+  SM0 = 0; SM1 = 1;  // 8-bit UART, variable baud rate
+  UART1_SetBaudSource(UART1_BaudSource_Timer1);
+  TIM_Timer1_Set1TMode(HAL_State_ON);
+  TIM_Timer1_SetMode(TIM_TimerMode_16BitAuto);
+  TIM_Timer1_SetInitValue((uint8_t)(UART_TIMER_RELOAD >> 8), (uint8_t)(UART_TIMER_RELOAD & 0xFF));
+  TIM_Timer1_SetRunState(HAL_State_ON);
   UART1_SetRxState(HAL_State_ON);
+}
+
+void UART1_TxChar(char dat) {
+  UART1_WriteBuffer(dat);
+  while (!TI);
+  UART1_ClearTxInterrupt();
+}
+
+void UART1_TxString(uint8_t *str) {
+  while (*str) {
+    UART1_TxChar(*str++);
+  }
+}
+
+// Used by printf()
+int putchar(int dat) {
+  UART1_TxChar((char)dat);
+  return dat;
 }
 
 __CODE const uint8_t serial_unlock[] = "\nUNLOCK!";

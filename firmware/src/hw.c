@@ -106,8 +106,15 @@ void PWM_Init() {
     PWMA_SetCounterState(HAL_State_ON);
 }
 
+#define SAMPLE_RATE     8000UL
+#define TIMER0_RELOAD   (0xFFFFUL - ((uint32_t)__CONF_FOSC / SAMPLE_RATE))
+
 void Timer0_Init() {
-    TIM_Timer0_Config(HAL_State_ON, TIM_TimerMode_16BitAuto, 8000);
+    // Same as FwLib TIM_Timer0_Config(HAL_State_ON, TIM_TimerMode_16BitAuto, 8000), but with reload value
+    // computed at compile time (avoids linking fw_tim.c, ~1KB). With 16.384MHz clock, 0xFFFF - 2048 = 0xF7FF.
+    TIM_Timer0_Set1TMode(HAL_State_ON);
+    TIM_Timer0_SetMode(TIM_TimerMode_16BitAuto);
+    TIM_Timer0_SetInitValue((uint8_t)(TIMER0_RELOAD >> 8), (uint8_t)(TIMER0_RELOAD & 0xFF));
     EXTI_Timer0_SetIntState(HAL_State_ON);
     EXTI_Timer0_SetIntPriority(EXTI_IntPriority_High);
     EXTI_Global_SetIntState(HAL_State_ON);
