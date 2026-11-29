@@ -70,22 +70,68 @@ def get_settings_json() -> dict[str, Any]:
     return data
 
 
+@dataclasses.dataclass(frozen=True)
+class TriggerEventGroup:
+    """Group of trigger events, as described in settings.json"""
+    name: str
+    events: tuple[tuple[int, str], ...]  # (event code, short name)
+
+
+@dataclasses.dataclass(frozen=True)
+class TriggerFlagField:
+    """Bit field in trigger flags, as described in settings.json"""
+    name: str
+    description: str
+    bit_start: int
+    bit_length: int
+    values: tuple[tuple[str, str], ...]  # (short name, long description), indexed by field value
+
+    @property
+    def mask(self) -> int:
+        return ((1 << self.bit_length) - 1) << self.bit_start
+
+    def get(self, flags: int) -> int:
+        """Extract this field's value from flags"""
+        return (flags & self.mask) >> self.bit_start
+
+    def put(self, flags: int, value: int) -> int:
+        """Return flags with this field set to value"""
+        if not 0 <= value < (1 << self.bit_length):
+            raise ValueError(f'Value {value} does not fit in {self.name} ({self.bit_length} bits)')
+        return (flags & ~self.mask) | (value << self.bit_start)
+
+
+@functools.cache
+def get_trigger_settings() -> tuple[tuple[TriggerEventGroup, ...], tuple[TriggerFlagField, ...]]:
+    """Trigger events and flag fields, from settings.json. This is the only place that parses them."""
+    settings = get_settings_json()
+    groups = tuple(
+        TriggerEventGroup(
+            name=group['group_name'],
+            events=tuple((int(key, 0), value) for key, value in group['elements'].items()),
+        )
+        for group in settings['trigger_events'])
+    fields = tuple(
+        TriggerFlagField(
+            name=field['short_name'],
+            description=' '.join(field.get('description', [])),
+            bit_start=field['bit_start'],
+            bit_length=field['bit_length'],
+            values=tuple((value['short'], value.get('long', '')) for value in field['values']),
+        )
+        for field in settings['trigger_flags'])
+    return groups, fields
+
+
 @functools.cache
 def _get_trigger_events() -> dict[int, str]:
-    groups = get_settings_json()['trigger_events']
-
-    events: dict[int, str] = {}
-    for group in groups:
-        elements = group['elements']
-        for key, value in elements.items():
-            event = int(key, 0)
-            events[event] = value
-    return events
+    groups, _ = get_trigger_settings()
+    return {event: name for group in groups for event, name in group.events}
 
 
 @functools.cache
 def _get_trigger_flag_tables() -> tuple[list[tuple[int, int, str]], dict[str, int]]:
-    fields = get_settings_json()['trigger_flags']
+    _, fields = get_trigger_settings()
 
     # For __str__: only non-zero values, same behavior as previous hardcoded flags.
     display_flags: list[tuple[int, int, str]] = []
@@ -93,29 +139,26 @@ def _get_trigger_flag_tables() -> tuple[list[tuple[int, int, str]], dict[str, in
     parse_flags: dict[str, int] = {}
 
     for field in fields:
-        field_name = field['short_name']
-        bit_start = field['bit_start']
-        bit_length = field['bit_length']
-        values = field['values']
-
-        mask = ((1 << bit_length) - 1) << bit_start
-        for idx, value in enumerate(values):
-            value_short = value['short']
-
-            flags_value = idx << bit_start
-            full_name = f'{field_name}={value_short}'
+        for idx, (value_short, _) in enumerate(field.values):
+            flags_value = idx << field.bit_start
+            full_name = f'{field.name}={value_short}'
 
             # Parsing aliases.
             parse_flags[full_name] = flags_value
-            if bit_length == 1 and value_short == 'ON':
-                parse_flags[field_name] = flags_value
-                full_name = field_name
+            if field.bit_length == 1 and value_short == 'ON':
+                parse_flags[field.name] = flags_value
+                full_name = field.name
 
             # String rendering uses explicit non-zero names only.
             if flags_value != 0:
-                display_flags.append((mask, flags_value, full_name))
+                display_flags.append((field.mask, flags_value, full_name))
 
     return display_flags, parse_flags
+
+
+def default_trigger(track_num: int) -> "Trigger":
+    """Default trigger for newly added track (or trigger) at given index"""
+    return Trigger(event=_default_trigger_event(track_num), flags=0)
 
 
 def _vle_decode(data: bytes, start: int) -> tuple[int, int]:

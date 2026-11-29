@@ -34,7 +34,7 @@ import unittest
 from unittest import mock
 
 from soundplay_2 import connection, gui
-from soundplay_2.memory import MemoryContents
+from soundplay_2.memory import MemoryContents, Trigger
 from test.fake_board import FakeBoard
 from test.fake_serial import FakeSerial
 
@@ -197,25 +197,87 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertIn('Header too large', showerror.call_args.args[1])
         self.assertEqual(self.memory, self.orig)
 
+    def ask_trigger(self, result: Optional[Trigger]) -> Any:
+        return mock.patch.object(gui, 'ask_trigger', return_value=result)
+
     def test_edit_trigger(self) -> None:
         self.select(4, 1)
-        with self.dialog('showerror') as showerror:
+        new = Trigger.from_string('FALL_C,REPEAT=X5')
+        with self.ask_trigger(new) as ask:
             self.gui._on_edit()  # pylint: disable=protected-access
-        showerror.assert_called_once()
-        self.assertIn('Trigger editing not implemented yet', showerror.call_args.args[1])
-        self.assertEqual(self.memory, self.orig)
+        # Dialog shows current trigger
+        self.assertEqual(ask.call_args.args[2], self.orig.tracks[4].triggers[1])
+        self.assertEqual(ask.call_args.kwargs['subtitle'], 'Trigger 2 of track 5 (sine:1200,1)')
+        self.assertEqual([str(t) for t in self.memory.tracks[4].triggers], ['EVENT_1', 'FALL_C,REPEAT=X5'])
+        self.assertEqual([t for i, t in enumerate(self.memory.tracks) if i != 4],
+                         [t for i, t in enumerate(self.orig.tracks) if i != 4])
+        self.assertEqual(self.selected(), (4, 1))
+        self.assertTrue(self.unsaved)
+
+        # Shown in the tree
+        track_item = self.gui.tree.get_children()[4]
+        trig_item = self.gui.tree.get_children(track_item)[1]
+        self.assertEqual(self.gui.tree.item(trig_item, 'values'), ('FALL_C,REPEAT=X5',))
+
+    def test_edit_trigger_cancel_or_unchanged(self) -> None:
+        for result in [None, self.orig.tracks[4].triggers[1]]:
+            with self.subTest(result=result):
+                self.select(4, 1)
+                with self.ask_trigger(result):
+                    self.gui._on_edit()  # pylint: disable=protected-access
+                self.assertEqual(self.memory, self.orig)
+                self.assertFalse(self.unsaved)
 
     # Add trigger
 
     def test_add_trigger(self) -> None:
+        """Trigger is added to selected track, or to the track of selected trigger"""
+        new = Trigger.from_string('RAISE_A,AUX_OUT=BLINK')
         for pos in [(2, None), (2, 0)]:
             with self.subTest(pos=pos):
+                self.gui.load_sp2mem(str(EXAMPLE2))
                 self.select(*pos)
-                with self.dialog('showerror') as showerror:
+                with self.ask_trigger(new) as ask:
                     self.gui._on_add_trigger()  # pylint: disable=protected-access
-                showerror.assert_called_once()
-                self.assertIn('Trigger editing not implemented yet', showerror.call_args.args[1])
-                self.assertEqual(self.memory, self.orig)
+                # Dialog starts with default trigger for this track
+                self.assertEqual(ask.call_args.args[2], Trigger.from_string('FALL_C'))
+                self.assertEqual(ask.call_args.kwargs['subtitle'], 'New trigger for track 3 (sine:600,1)')
+                self.assertEqual([str(t) for t in self.memory.tracks[2].triggers],
+                                 ['FALL_C,AUX_OUT=PULSE_ONCE', 'RAISE_A,AUX_OUT=BLINK'])
+                self.assertEqual(self.selected(), (2, 1))
+                self.assertTrue(self.unsaved)
+
+    def test_add_trigger_to_track_without_triggers(self) -> None:
+        with self.dialog('askyesno', return_value=True):
+            self.select(0, 0)
+            self.gui._on_remove()  # pylint: disable=protected-access
+        # Select "(no triggers)" placeholder
+        track_item = self.gui.tree.get_children()[0]
+        self.gui.tree.selection_set(self.gui.tree.get_children(track_item)[0])
+        with self.ask_trigger(Trigger.from_string('EVENT_5')):
+            self.gui._on_add_trigger()  # pylint: disable=protected-access
+        self.assertEqual([str(t) for t in self.memory.tracks[0].triggers], ['EVENT_5'])
+        self.assertEqual(self.selected(), (0, 0))
+
+    def test_add_trigger_cancel(self) -> None:
+        self.select(2)
+        with self.ask_trigger(None):
+            self.gui._on_add_trigger()  # pylint: disable=protected-access
+        self.assertEqual(self.memory, self.orig)
+        self.assertFalse(self.unsaved)
+
+    def test_add_trigger_uploads(self) -> None:
+        """Added trigger ends up on the board"""
+        self.board.load(EXAMPLE2.read_bytes())
+        self.gui.read_info()
+        self.select(6)
+        with self.ask_trigger(Trigger.from_string('FALL_A,REPEAT=FOREVER')):
+            self.gui._on_add_trigger()  # pylint: disable=protected-access
+        self.gui._on_upload()  # pylint: disable=protected-access
+        board = MemoryContents.from_header(bytes(self.board.mem))
+        self.assertEqual([str(t) for t in board.tracks[6].triggers], ['EVENT_3', 'FALL_A,REPEAT=FOREVER'])
+        # Only header was sent
+        self.assertEqual(self.board.uploads, [(0, 256)])
 
     # Remove
 
@@ -388,7 +450,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         with mock.patch.object(gui.filedialog, 'askopenfilenames', return_value=(str(self.tmp / 'missing.raw8u'),)), \
                 self.dialog('showerror'):
             self.gui._on_add_file()  # pylint: disable=protected-access
-        with self.dialog('showerror'):
+        with self.ask_trigger(None):
             self.gui._on_add_trigger()  # pylint: disable=protected-access
         self.assertFalse(self.unsaved)
 

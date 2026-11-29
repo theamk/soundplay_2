@@ -149,5 +149,21 @@ class TestUploader(unittest.TestCase):
         self.assertEqual((self.tmp / 'out.sp2mem').read_bytes(), EXAMPLE2.read_bytes())
 
 
+    # Triggers
+
+    def test_add_and_replace_trigger(self) -> None:
+        self.uploader.read_mem(str(EXAMPLE1))
+        new = Trigger.from_string('RAISE_B,REPEAT=X2')
+        self.uploader.add_trigger(1, new)
+        self.assertEqual(self.uploader.memory.tracks[1].triggers, (Trigger.from_string('FALL_B'), new))
+        self.uploader.replace_trigger(1, 0, Trigger.from_string('EVENT_7'))
+        self.assertEqual([str(t) for t in self.uploader.memory.tracks[1].triggers], ['EVENT_7', 'RAISE_B,REPEAT=X2'])
+        self.assertTrue(self.uploader.need_update)
+        self.uploader.remove_trigger(1, 1)
+        self.assertEqual([str(t) for t in self.uploader.memory.tracks[1].triggers], ['EVENT_7'])
+        with self.assertRaises(IndexError):
+            self.uploader.replace_trigger(1, 5, new)
+
+
 if __name__ == '__main__':
     unittest.main()

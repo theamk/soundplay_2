@@ -20,7 +20,8 @@ from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import audio
 from .connection import BoardConnection, BoardError, list_serial_ports
-from .memory import FileFormatError, MemoryContents
+from .memory import FileFormatError, MemoryContents, default_trigger
+from .trigger_dialog import ask_trigger
 from .uploader import BoardChanged, Uploader
 
 
@@ -408,7 +409,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             return
         track_idx, trigger_idx = pos
         if trigger_idx is not None:
-            messagebox.showerror("Edit trigger", "Trigger editing not implemented yet")
+            self._edit_trigger(track_idx, trigger_idx)
             return
 
         old_name = self._uploader.memory.tracks[track_idx].name
@@ -426,10 +427,34 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self._set_unsaved(True)
         self.set_memory_contents(self._uploader.memory, select=pos)
 
-    def _on_add_trigger(self) -> None:
-        if self._selected_item() is None:
+    def _track_desc(self, track_idx: int) -> str:
+        track = self._uploader.memory.tracks[track_idx]
+        return f"track {track_idx + 1} ({track.name or '(name missing)'})"
+
+    def _edit_trigger(self, track_idx: int, trigger_idx: int) -> None:
+        old = self._uploader.memory.tracks[track_idx].triggers[trigger_idx]
+        new = ask_trigger(self.root, "Edit trigger", old,
+                          subtitle=f"Trigger {trigger_idx + 1} of {self._track_desc(track_idx)}")
+        if new is None or new == old:
             return
-        messagebox.showerror("Add trigger", "Trigger editing not implemented yet")
+        self._uploader.replace_trigger(track_idx, trigger_idx, new)
+        self._set_unsaved(True)
+        self.set_memory_contents(self._uploader.memory, select=(track_idx, trigger_idx))
+
+    def _on_add_trigger(self) -> None:
+        """Add trigger to selected track (or to the track of selected trigger)"""
+        pos = self._selected_item()
+        if pos is None:
+            return
+        track_idx = pos[0]
+        new = ask_trigger(self.root, "Add trigger", default_trigger(track_idx),
+                          subtitle=f"New trigger for {self._track_desc(track_idx)}")
+        if new is None:
+            return
+        self._uploader.add_trigger(track_idx, new)
+        self._set_unsaved(True)
+        new_idx = len(self._uploader.memory.tracks[track_idx].triggers) - 1
+        self.set_memory_contents(self._uploader.memory, select=(track_idx, new_idx))
 
     def _on_remove(self) -> None:
         pos = self._selected_item()

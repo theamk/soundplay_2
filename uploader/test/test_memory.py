@@ -137,6 +137,42 @@ class TestTrigger(unittest.TestCase):
             Trigger(event=FALL_A, flags=-1)
 
 
+
+class TestTriggerSettings(unittest.TestCase):
+    """Structured view of settings.json"""
+
+    def test_settings(self) -> None:
+        groups, fields = memory.get_trigger_settings()
+        settings = memory.get_settings_json()
+        self.assertEqual([g.name for g in groups], [g['group_name'] for g in settings['trigger_events']])
+        self.assertEqual(sum(len(g.events) for g in groups), sum(len(g['elements']) for g in settings['trigger_events']))
+        self.assertIn((FALL_A, 'FALL_A'), groups[0].events)
+        repeat = [f for f in fields if f.name == 'REPEAT'][0]
+        self.assertEqual((repeat.bit_start, repeat.bit_length, repeat.mask), (2, 2, 0xC))
+        self.assertEqual(repeat.values[1], ('X2', 'Repeat 2 times'))
+        self.assertEqual(repeat.description, 'How many times to play this track')
+
+    def test_fields_do_not_overlap(self) -> None:
+        _, fields = memory.get_trigger_settings()
+        used = 0
+        for field in fields:
+            self.assertEqual(used & field.mask, 0, field.name)
+            self.assertLessEqual(len(field.values), 1 << field.bit_length, field.name)
+            used |= field.mask
+
+    def test_field_get_put(self) -> None:
+        field = memory.TriggerFlagField('X', '', 4, 2, ())
+        self.assertEqual(field.get(0b111111), 0b11)
+        self.assertEqual(field.put(0b111111, 0b01), 0b011111)
+        self.assertEqual(field.put(0, 0b10), 0b100000)
+        with self.assertRaises(ValueError):
+            field.put(0, 4)
+
+    def test_default_trigger(self) -> None:
+        self.assertEqual([str(memory.default_trigger(i)) for i in [0, 3, 4, 10, 11]],
+                         ['FALL_A', 'FALL_D', 'EVENT_1', 'EVENT_7', 'EVENT_1'])
+
+
 class TestMemoryTrackEntry(unittest.TestCase):
 
     def test_basic(self) -> None:

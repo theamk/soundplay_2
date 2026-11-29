@@ -324,6 +324,29 @@ class Uploader:
         self.logger.info(f'Removing trigger {trigger_num + 1} ({removed}) from track [{track_num + 1}]')
         self.set_triggers(track_num, tuple(triggers))
 
+    def add_trigger(self, track_num: int, trigger: Trigger) -> None:
+        """
+        Append a trigger to the track.
+
+        Does not write anything until apply_changes() is called.
+        """
+        triggers = self.memory.tracks[track_num].triggers + (trigger,)
+        self.logger.info(f'Adding trigger {len(triggers)} ({trigger}) to track [{track_num + 1}]')
+        self.set_triggers(track_num, triggers)
+
+    def replace_trigger(self, track_num: int, trigger_num: int, trigger: Trigger) -> None:
+        """
+        Replace a single trigger of the track.
+
+        Does not write anything until apply_changes() is called.
+        """
+        triggers = list(self.memory.tracks[track_num].triggers)
+        old = triggers[trigger_num]
+        triggers[trigger_num] = trigger
+        if old != trigger:
+            self.logger.info(f'Changing trigger {trigger_num + 1} of track [{track_num + 1}]: {old} -> {trigger}')
+        self.set_triggers(track_num, tuple(triggers))
+
     def _send_block(
         self,
         conn: BoardConnection,
