@@ -183,6 +183,15 @@ class TestUploaderCli(unittest.TestCase):
         self.assertIn('TrackOriginMissing', result.stderr)
         self.assertFalse((self.tmp / 'dump').exists())
 
+    def test_audio_file(self) -> None:
+        """Audio file is converted to 8 kHz unsigned 8-bit (stereo 44.1 kHz WAV here)"""
+        from test.test_audio import tone, write_wav  # pylint: disable=import-outside-toplevel
+        write_wav(self.tmp / 'beep sound.wav', [tone(440, 44100, duration=0.75)] * 2, 44100)
+        result = self.run_uploader('beep sound.wav', '--write-mem', 'out.sp2mem')
+        self.assertIn("Converted 'beep sound.wav' (WAV, 44100 Hz, 0.75s)", result.stderr)
+        new = MemoryContents.from_raw((self.tmp / 'out.sp2mem').read_bytes())
+        self.assertEqual([(t.name, t.size) for t in new.tracks], [('beep sound.wav', 6000)])
+
     def test_append(self) -> None:
         self.run_uploader('-R', str(EXAMPLE1), '--append', 'sine:440,0.5', '--write-mem', 'out.sp2mem')
         orig_data = EXAMPLE1.read_bytes()

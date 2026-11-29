@@ -7,6 +7,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
+#    "miniaudio>=1.61",
 #    "pyserial>=3.5",
 # ]
 # ///

@@ -17,20 +17,30 @@ A low-level library (and a CLI) to process sounds for soundplay_2 board.
 This deals with audio formats. It does not know how to talk to board,
 see uploader.py for this.
 
-The audio conversion is currenly implemented by shelling out to "sox".
-This seems to be the easiest on Linux systems. It is possible to change this
-in the future if needed.
+Audio files are decoded with "miniaudio" library (WAV, FLAC, MP3 and Ogg Vorbis), which has no
+external dependencies and works on Linux and Windows. Everything else (filtering, resampling to
+8 kHz, normalization) is done in pure Python, in a way that mimics what "sox" was doing before:
+    sox -D INPUT -b8 -c1 -r8000 -eunsigned -traw - gain -n -1 highpass 10 lowpass 4000
+miniaudio's own resampler is not used: it lets through a lot of aliasing (a 5 kHz tone comes out at -9 dB).
 """
 
+from __future__ import annotations
+
+from collections.abc import Callable, Generator, Sequence
+from typing import Optional
 import argparse
+import array
 import dataclasses
 import enum
 import logging
 import math
+import operator
 import os
-import shlex
-import subprocess
 import sys
+import threading
+import time
+
+import miniaudio
 
 
 class Compression(enum.Enum):
@@ -85,11 +95,156 @@ class AudioError(Exception):
     """An exception raised on audio problems (bad format)"""
 
 
+OUTPUT_RATE = 8000
+HIGHPASS_HZ = 10.0      # Removes DC offset
+LOWPASS_HZ = 4000.0     # Gentle 2-pole filter, same as sox "lowpass 4000"; shapes the sound a bit
+NORMALIZE_DB = -1.0     # Peak level after all processing
+RESAMPLER_ATTEN_DB = 70.0      # Stopband attenuation; 8-bit output only has ~48 dB of range
+RESAMPLER_TRANSITION_HZ = 800.0
+
+
+def _kaiser_lowpass(numtaps: int, cutoff: float, fs: float, atten_db: float) -> list[float]:
+    """Windowed-sinc FIR lowpass filter (Kaiser window), normalized to unity DC gain"""
+    beta = 0.1102 * (atten_db - 8.7)
+
+    def bessel_i0(x: float) -> float:
+        total, term, k = 1.0, 1.0, 1
+        while term > 1e-12 * total:
+            term *= (x / (2 * k)) ** 2
+            total += term
+            k += 1
+        return total
+
+    m = numtaps - 1
+    fc = cutoff / fs
+    i0_beta = bessel_i0(beta)
+    taps = []
+    for n in range(numtaps):
+        k = n - m / 2
+        sinc = math.sin(2 * math.pi * fc * k) / (math.pi * k) if k else 2 * fc
+        window = bessel_i0(beta * math.sqrt(max(0.0, 1 - (2 * n / m - 1) ** 2))) / i0_beta if m else 1.0
+        taps.append(sinc * window)
+    total = sum(taps)
+    return [t / total for t in taps]
+
+
+def resample(samples: Sequence[float], in_rate: int, out_rate: int = OUTPUT_RATE) -> array.array[float]:
+    """
+    Resample using polyphase FIR filter, with rational ratio out_rate/in_rate.
+    Output has len(samples) * out_rate // in_rate samples, aligned with input (no delay).
+    """
+    if in_rate <= 0:
+        raise AudioError(f'Invalid sample rate {in_rate}')
+    g = math.gcd(in_rate, out_rate)
+    up, down = out_rate // g, in_rate // g
+    if up == down:
+        return array.array('f', samples)
+
+    # Stopband starts slightly above lower Nyquist frequency: aliases of signals there land
+    # above the passband edge.
+    nyquist = min(in_rate, out_rate) / 2
+    cutoff = nyquist - RESAMPLER_TRANSITION_HZ / 2 + 300
+    fs_high = in_rate * up
+    per_phase = int(math.ceil(
+        (RESAMPLER_ATTEN_DB - 8) / (2.285 * 2 * math.pi * RESAMPLER_TRANSITION_HZ / fs_high) / up)) | 1
+    numtaps = per_phase * up
+    taps = [t * up for t in _kaiser_lowpass(numtaps, cutoff, fs_high, RESAMPLER_ATTEN_DB)]
+    # Reversed per-phase taps, so they can be multiplied with forward slices of input
+    phases = [list(reversed(taps[p::up])) for p in range(up)]
+
+    padding = array.array('f', bytes(4 * per_phase))
+    padded = padding + array.array('f', samples) + padding
+    delay = (numtaps - 1) // 2  # In high-rate samples; compensated so output is aligned with input
+    mul = operator.mul
+    out = array.array('f', bytes(4 * (len(samples) * up // down)))
+    for n in range(len(out)):
+        pos = n * down + delay
+        # This is the hot loop: dot product is done by C code in sum() and map()
+        start = pos // up + 1
+        out[n] = sum(map(mul, phases[pos % up], padded[start:start + per_phase]))
+    return out
+
+
+def _biquad(kind: str, freq: float, fs: float) -> tuple[float, float, float, float, float]:
+    """Butterworth (Q=1/sqrt(2)) biquad coefficients (b0, b1, b2, a1, a2), same as sox highpass/lowpass"""
+    w0 = 2 * math.pi * freq / fs
+    alpha = math.sin(w0) / math.sqrt(2)
+    cos_w0 = math.cos(w0)
+    if kind == 'highpass':
+        b0, b1, b2 = (1 + cos_w0) / 2, -(1 + cos_w0), (1 + cos_w0) / 2
+    elif kind == 'lowpass':
+        b0, b1, b2 = (1 - cos_w0) / 2, 1 - cos_w0, (1 - cos_w0) / 2
+    else:
+        raise ValueError(kind)
+    a0 = 1 + alpha
+    return b0 / a0, b1 / a0, b2 / a0, -2 * cos_w0 / a0, (1 - alpha) / a0
+
+
+def _apply_biquads(samples: Sequence[float], sections: list[tuple[float, float, float, float, float]]
+                   ) -> array.array[float]:
+    out = array.array('f', samples)
+    for b0, b1, b2, a1, a2 in sections:
+        x1 = x2 = y1 = y2 = 0.0
+        for i, x in enumerate(out):
+            y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2, x1, y2, y1 = x1, x, y1, y
+            out[i] = y
+    return out
+
+
+def convert_samples(samples: Sequence[float], sample_rate: int) -> bytes:
+    """
+    Convert mono float samples (range -1..1) to board format: unsigned 8-bit, 8 kHz, normalized.
+    Same processing as sox "gain -n -1 highpass 10 lowpass 4000", except that normalization is done last,
+    so the full 8-bit range is used.
+    """
+    sections = [_biquad('highpass', HIGHPASS_HZ, sample_rate)]
+    if LOWPASS_HZ < sample_rate / 2:
+        sections.append(_biquad('lowpass', LOWPASS_HZ, sample_rate))
+    filtered = _apply_biquads(samples, sections)
+    resampled = resample(filtered, sample_rate, OUTPUT_RATE)
+
+    peak = max(map(abs, resampled), default=0.0)
+    gain = 10 ** (NORMALIZE_DB / 20) / peak if peak > 1e-9 else 0.0
+    # No dither (same as sox -D): decreases dynamic range, but also gets rid of the background noise
+    scale = 128 * gain
+    return bytes(min(255, max(0, math.floor(128.5 + scale * x))) for x in resampled)
+
+
+# Format-specific info functions, tried in order. MP3 is last, as its parser is the least strict.
+_INFO_FUNCTIONS: list[tuple[str, Callable[[bytes], miniaudio.SoundFileInfo]]] = [
+    ('WAV', miniaudio.wav_get_info),
+    ('FLAC', miniaudio.flac_get_info),
+    ('Ogg Vorbis', miniaudio.vorbis_get_info),
+    ('MP3', miniaudio.mp3_get_info),
+]
+
+
+def decode_audio(data: bytes) -> tuple[array.array[float], int, str]:
+    """Decode audio file contents into mono float samples. Returns (samples, sample_rate, format_name)."""
+    for format_name, get_info in _INFO_FUNCTIONS:
+        try:
+            info = get_info(data)
+        except miniaudio.MiniaudioError:
+            continue
+        if info.sample_rate <= 0 or info.num_frames == 0:
+            continue
+        try:
+            # Same sample rate as the file: we only want channel mixing, not miniaudio's resampler
+            decoded = miniaudio.decode(data, output_format=miniaudio.SampleFormat.FLOAT32, nchannels=1,
+                                       sample_rate=info.sample_rate)
+        except miniaudio.MiniaudioError as err:
+            raise AudioError(f'Could not convert input file: {format_name} decoding failed: {err}') from err
+        if decoded.sample_rate != info.sample_rate:
+            raise AudioError(f'Unexpected sample rate change {info.sample_rate} -> {decoded.sample_rate}')
+        return array.array('f', decoded.samples), info.sample_rate, format_name
+    raise AudioError('Could not convert input file: unknown or unsupported audio format '
+                     '(supported: WAV, FLAC, MP3, Ogg Vorbis)')
+
+
 def read_one_file(filename: str) -> AudioFile:
     """Read a single input file, return AudioFile object"""
     logger = logging.getLogger('read_input')
-
-    out_format = '-b8 -c1 -r8000 -eunsigned -traw -'.split()
     name = filename
 
     if filename.startswith('sin:') or filename.startswith('sine:'):
@@ -97,15 +252,11 @@ def read_one_file(filename: str) -> AudioFile:
         parts = filename.split(':', 1)[1].split(',')
         freq = float(parts[0])
         duration = float(parts[1]) if len(parts) >= 2 else 1.0
-        # "-n" after "synth" means use full range (0..255), '-D' means do not dither (clean sine)
-        #cmd = ['sox', '-D', '-n'] + out_format + ['synth', '-n', str(duration), 'sin', str(freq), 'gain', '0.001']
-
-        # We want the full range (0..255), but it's suprisingly hard to get sox to produce it, it wants
-        # to leave "headroom" and stuff. So synthesize it ourselves.
+        # Use the full range (0..255)
         sample_rate = 8000
         step = freq * 2 * math.pi / sample_rate
         data = bytes([int(127.5 + 128 * math.sin(step * i)) for i in range(int(duration * sample_rate))])
-        logger.info(f'Generated based on {filename!a}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+        logger.info(f'Generated based on {filename!a}, got {len(data)} bytes of data, {_data_range(data)}')
         return AudioFile(name=name, data=data, compression=Compression.RAW8U)
 
     if filename.endswith('.raw8u'):
@@ -113,44 +264,72 @@ def read_one_file(filename: str) -> AudioFile:
         with open(filename, 'rb') as f:
             data = f.read()
         name = os.path.splitext(os.path.basename(filename))[0]  # Split trailer
-        logger.info(f'Read raw file {filename!a}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+        logger.info(f'Read raw file {filename!a}, got {len(data)} bytes of data, {_data_range(data)}')
         return AudioFile(name=name, data=data, compression=Compression.RAW8U)
 
-    # Generic decode
-    # -D decreases dynamic range, but also gets rid of the background noise
-    cmd = ['sox', '-D', filename] + out_format + 'gain -n -1 highpass 10 lowpass 4000'.split()
-    if logger.isEnabledFor(logging.DEBUG):
-        cmd.insert(1, '-V3')
-    logger.debug('Running: ' + shlex.join(cmd))
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if result.returncode:
-        raise AudioError(
-            f'Could not convert input file ({result.returncode}): {result.stderr.decode().strip()}')
-    if result.stderr.strip():
-        logger.info(f'Converter output: {result.stderr.decode().strip()}')
-    data = result.stdout
+    # Generic decode. Read file ourselves: this gives usual errors for missing files, and avoids
+    # problems with non-ASCII file names on Windows.
+    with open(filename, 'rb') as f:
+        file_data = f.read()
+    t0 = time.monotonic()
+    samples, sample_rate, format_name = decode_audio(file_data)
+    data = convert_samples(samples, sample_rate)
     name = os.path.basename(filename)
 
-    # TODO: strip silence at the beginning/end. Either directly remove 0x80 bytes, or use "silence" filter.
+    # TODO: strip silence at the beginning/end.
 
-    logger.info(f'Converted {filename!a}, got {len(data)} bytes of data, range {min(data)}..{max(data)}')
+    logger.info(f'Converted {filename!a} ({format_name}, {sample_rate} Hz, {len(samples) / sample_rate:.2f}s) '
+                f'in {time.monotonic() - t0:.2f}s, got {len(data)} bytes of data, {_data_range(data)}')
     return AudioFile(name=name, data=data, compression=Compression.RAW8U)
 
 
-def play_data_locally(af: AudioFile) -> None:
-    """Given "data", play it on local machine.
+def _data_range(data: bytes) -> str:
+    return f'range {min(data)}..{max(data)}' if data else 'empty'
+
+
+def play_data_locally(af: AudioFile, backends: Optional[list[miniaudio.Backend]] = None) -> None:
+    """Given "data", play it on local machine, and wait until playback is done.
 
     Useful to be able to tell if the sound quality degradation is from the cheap speaker on the board,
     or from the compression algorithms.
     """
-    if af.compression == Compression.RAW8U:
-        cmd = 'play -t raw -r 8k -c1 -b8 -e unsigned -'.split()
-    else:
-        assert False
-    logging.info('Running: ' + shlex.join(cmd))
-    result = subprocess.run(cmd, input=af.data, check=False)
-    if result.returncode != 0:
-        raise AudioError(f'Local playback failed ({result.returncode})')
+    if af.compression != Compression.RAW8U:
+        raise AudioError(f'Local playback of {af.compression.name} is not supported')
+    data = af.data
+    logging.info(f'Playing {len(data)} bytes ({af.duration_s:.2f}s) locally')
+
+    # Do not rely on device.running: it is set by device.start() itself, so if generator finishes
+    # before start() returns (e.g. empty data), it would stay set forever.
+    all_sent = threading.Event()
+
+    def generator() -> Generator[bytes, int, None]:
+        frames = yield b''
+        pos = 0
+        while pos < len(data):
+            chunk = data[pos:pos + frames]
+            pos += len(chunk)
+            frames = yield chunk
+        all_sent.set()
+        while True:
+            yield b''  # Silence until device is closed
+
+    buffersize_msec = 200
+    try:
+        device = miniaudio.PlaybackDevice(output_format=miniaudio.SampleFormat.UNSIGNED8, nchannels=1,
+                                          sample_rate=OUTPUT_RATE, buffersize_msec=buffersize_msec,
+                                          backends=backends, app_name='soundplay_2')
+    except miniaudio.MiniaudioError as err:
+        raise AudioError(f'Local playback failed: {err}') from err
+    try:
+        stream = generator()
+        next(stream)  # Generator must be started before handing it to miniaudio
+        device.start(stream)
+        if not all_sent.wait(timeout=af.duration_s + 5):
+            raise AudioError('Local playback timed out')
+        # Device requests data ahead of time (buffer plus one period), so the end is still playing
+        time.sleep(2 * buffersize_msec / 1000)
+    finally:
+        device.close()
 
 
 def _unwrapped_main() -> None:
