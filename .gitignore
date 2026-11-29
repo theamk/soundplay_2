@@ -4,3 +4,5 @@
 */~*.lck
 */*.kicad_sch_old
 __pycache__
+tmp/
+sample-data/extras/

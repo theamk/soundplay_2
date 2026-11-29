@@ -243,7 +243,18 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         else:
             self.logger.info("Selected: %s", text)
 
+    def select_port(self, port: str) -> None:
+        """Select serial port by name, even if it was not auto-detected."""
+        ports = list(self.port_combo["values"])
+        if port not in ports:
+            self.port_combo["values"] = ports + [port]
+        self.serial_port.set(port)
+
     def _on_read_info(self) -> None:
+        self.read_info()
+
+    def read_info(self) -> None:
+        """Connect to selected port (if not connected yet) and read memory contents from board."""
         try:
             conn = self._ensure_serial_connection()
             self._uploader.fetch_state(conn)
@@ -295,7 +306,10 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         )
         if not filename:
             return
+        self.load_sp2mem(filename)
 
+    def load_sp2mem(self, filename: str) -> None:
+        """Load memory contents from .sp2mem file (closing board connection, if any)."""
         try:
             self._open_raw_snapshot(filename)
             self.set_memory_contents(self._uploader.memory)
@@ -335,7 +349,24 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
 
 
 def main() -> None:
-    argparse.ArgumentParser(description="Launch soundplay_2 GUI uploader.").parse_args()
+    parser = argparse.ArgumentParser(description="Launch soundplay_2 GUI uploader.")
+    parser.add_argument("--port", metavar="NAME",
+                        help="On startup, select this serial port and read info from the board")
+    parser.add_argument("--load-sp2mem", metavar="NAME.sp2mem",
+                        help="On startup, load this .sp2mem file (after reading the board, if --port is given)")
+    args = parser.parse_args()
+
     root = tk.Tk()
-    SoundplayGui(root)
+    gui = SoundplayGui(root)
+
+    def startup_actions() -> None:
+        # Same order as if user pressed the buttons: read board first, then load file.
+        if args.port:
+            gui.select_port(args.port)
+            gui.read_info()
+        if args.load_sp2mem:
+            gui.load_sp2mem(args.load_sp2mem)
+
+    # Run once main loop is started, so the window and log pane are visible, and error dialogs work.
+    root.after_idle(startup_actions)
     root.mainloop()

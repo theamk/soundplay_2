@@ -111,7 +111,10 @@ class BoardConnection:
             port = candidates[0]
             self.logger.info(f'Selected port {port!a} (out of {len(candidates)} candidates)')
 
-        self._st = serial.serial_for_url(port, baudrate=BAUDRATE)
+        try:
+            self._st = serial.serial_for_url(port, baudrate=BAUDRATE)
+        except serial.SerialException as err:
+            raise BoardError(str(err)) from err
         self.props: Optional[BoardProps] = None
 
     def _send_command_nofail(self, command: int, size: int = 0, offset: int = 0, extra_data: Optional[bytes]=None) \
