@@ -325,12 +325,15 @@ class MemoryContents:
     def with_track(
             self,
             audio_file: audio.AudioFile,
-            triggers: Iterable[Trigger] = (),
+            triggers: Optional[Iterable[Trigger]] = None,
             header_size: int = HEADER_MIN_LEN,
         ) -> tuple["MemoryContents", int]:
         """
         Appends a new track to this object
         Returns a copy of this object with track appending and new track index.
+
+        If triggers is None, a default trigger is assigned based on track index.
+        Pass an empty sequence to create a track without triggers.
 
         header_size applies only when adding the very first track.
         """
@@ -350,9 +353,10 @@ class MemoryContents:
         track_idx = len(self.tracks)
 
         # If we support multiple compression levels, we should do it here
-        trigger_tuple = tuple(triggers)
-        if not trigger_tuple:
-            trigger_tuple = (Trigger(event=_default_trigger_event(track_idx), flags=0),)
+        if triggers is None:
+            trigger_tuple: tuple[Trigger, ...] = (Trigger(event=_default_trigger_event(track_idx), flags=0),)
+        else:
+            trigger_tuple = tuple(triggers)
         new_track = MemoryTrackEntry(
             track_type=_track_type_for_compression(audio_file.compression),
             start=start,
@@ -533,13 +537,19 @@ class MemoryContents:
                     warnings.append(f'Cannot decode TRACK record fields: {err}')
                     break
 
-                tracks.append(MemoryTrackEntry(
-                    track_type=rec_type,
-                    start=track_start_blocks * EEPROM_PAGE_SIZE,
-                    size=track_size,
-                    triggers=(),
-                    origin=None,
-                ))
+                try:
+                    track = MemoryTrackEntry(
+                        track_type=rec_type,
+                        start=track_start_blocks * EEPROM_PAGE_SIZE,
+                        size=track_size,
+                        triggers=(),
+                        origin=None,
+                    )
+                except FileFormatError as err:
+                    # We cannot skip the track, as titles are matched to TRACK records by position.
+                    warnings.append(f'Invalid TRACK record for track {len(tracks)}: {err}')
+                    return MemoryContents(summary='Malformed data', warnings=tuple(warnings))
+                tracks.append(track)
                 continue
 
             if RECORD_TRIGGER_MIN <= rec_type <= RECORD_TRIGGER_MAX:

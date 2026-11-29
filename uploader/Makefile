@@ -1,4 +1,4 @@
-.PHONY: lint pylint mypy pyright helptest
+.PHONY: lint pylint mypy pyright helptest tests clean
 
 PY_FILES := soundplay_2/*.py sp2_*.py
 
@@ -19,6 +19,9 @@ helptest:
 	cd /tmp && $(CURDIR)/sp2_uploader.py --help >/dev/null
 	cd /tmp && $(CURDIR)/sp2_gui.py --help >/dev/null
 
+tests:
+	uv run python -m unittest discover -s test -t . -v
+
 clean:
-	rm -rf *~ .*~ __pycache__ .venv .mypy_cache .pytest_cache
+	rm -rf *~ .*~ __pycache__ */__pycache__ .venv .mypy_cache .pytest_cache
 
