@@ -27,16 +27,22 @@ class FakeBoard:
                                 sw_version='fake', others={})
         self.uploads: list[tuple[int, int]] = []  # (offset, size)
         self.fail_upload = False
+        self.enter_loader_count = 0
+        self.quit_count = 0
+        self.close_count = 0
 
     def load(self, data: bytes) -> None:
         """Replace whole board contents (e.g. to simulate swapping the board)"""
         self.mem[:] = data.ljust(len(self.mem), b'\xff')
 
     def enter_loader(self) -> None:
-        pass
+        self.enter_loader_count += 1
 
     def quit(self) -> None:
-        pass
+        self.quit_count += 1
+
+    def close(self) -> None:
+        self.close_count += 1
 
     def download_data_block(self, size: int, offset: int) -> bytes:
         return bytes(self.mem[offset:offset + size])

@@ -18,7 +18,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from . import audio
 from .connection import BoardConnection, BoardError
 from .memory import FileFormatError, MemoryContents
-from .uploader import Uploader
+from .uploader import BoardChanged, Uploader
 
 try:
     from serial.tools import list_ports
@@ -181,11 +181,14 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self.serial_port.set("")
             self.logger.info("No serial ports detected")
 
-    def _close_connection(self) -> None:
+    def _close_connection(self, *, send_quit: bool = True) -> None:
+        """Close serial port. If send_quit is set, ask board to exit loader first (start playing)."""
         if self._conn is None:
             return
-        with suppress(Exception):
-            self._conn.quit()
+        if send_quit:
+            with suppress(BoardError):
+                self._conn.quit()
+        self._conn.close()
         self._conn = None
         self._conn_port = None
         self._uploader_raw_file = None
@@ -201,11 +204,25 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
 
         self._close_connection()
         self.logger.info("Connecting to board on %s", selected_port or "auto-detected serial port")
-        self._conn = BoardConnection(port=selected_port)
-        self._conn.enter_loader()
+        conn = BoardConnection(port=selected_port)
+        try:
+            conn.enter_loader()
+        except BoardError:
+            conn.close()
+            raise
+        # Only keep connection once it is fully working, so the next attempt reopens the port
+        self._conn = conn
         self._conn_port = selected_port
         self._uploader_raw_file = None
         return self._conn
+
+    def _board_failed(self, title: str, err: BoardError | FileFormatError) -> None:
+        """Report failed operation. On communication errors, close the port, so next attempt reopens it."""
+        if isinstance(err, BoardError) and not isinstance(err, BoardChanged) and self._conn is not None:
+            self.logger.info("Closing serial port due to error")
+            self._close_connection(send_quit=False)
+        self.logger.error("%s: %s", title, err)
+        messagebox.showerror(title, str(err))
 
     def _open_raw_snapshot(self, filename: str) -> None:
         self._close_connection()
@@ -401,8 +418,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
-            messagebox.showerror("Read info failed", str(err))
-            self.logger.error("Read info failed: %s", err)
+            self._board_failed("Read info failed", err)
 
     def _on_erase_all(self) -> None:
         if not self._confirm_discard_unsaved("erase the board"):
@@ -417,8 +433,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
-            messagebox.showerror("Erase failed", str(err))
-            self.logger.error("Erase failed: %s", err)
+            self._board_failed("Erase failed", err)
 
     def _on_upload(self) -> None:
         """Write current buffer (tracks and triggers shown in the list) to the board."""
@@ -430,8 +445,7 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self._set_unsaved(False)
             self.set_memory_contents(self._uploader.memory)
         except (BoardError, FileFormatError) as err:
-            messagebox.showerror("Upload failed", str(err))
-            self.logger.error("Upload failed: %s", err)
+            self._board_failed("Upload failed", err)
 
     def _on_load_sp2mem(self) -> None:
         if not self._confirm_discard_unsaved("load the file"):
@@ -490,7 +504,9 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self.logger.info("Saved snapshot to %s (expected up to %d bytes)", filename, size)
             self._uploader_raw_file = filename
             self._set_unsaved(False)
-        except (BoardError, FileFormatError, OSError) as err:
+        except (BoardError, FileFormatError) as err:
+            self._board_failed("Save failed", err)
+        except OSError as err:
             messagebox.showerror("Save failed", str(err))
             self.logger.error("Saving snapshot failed: %s", err)
 

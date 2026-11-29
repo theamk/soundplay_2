@@ -28,9 +28,10 @@ from typing import Any, Optional
 import unittest
 from unittest import mock
 
-from soundplay_2 import gui
+from soundplay_2 import connection, gui
 from soundplay_2.memory import MemoryContents
 from test.fake_board import FakeBoard
+from test.fake_serial import FakeSerial
 
 SAMPLE_DATA = Path(__file__).resolve().parents[2] / 'sample-data'
 EXAMPLE1 = SAMPLE_DATA / 'example1.sp2mem'
@@ -650,6 +651,100 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertEqual(saved.tracks[1].name, 'renamed')
         self.assertEqual(out.read_bytes()[256:], EXAMPLE2.read_bytes()[256:])
         self.assertFalse(self.unsaved)
+
+
+
+class TestGuiBoardFailure(unittest.TestCase):
+    """Real BoardConnection with simulated serial port: board stops responding"""
+
+    def setUp(self) -> None:
+        root = _make_root()
+        if root is None:
+            self.skipTest('No display available')
+        self.root = root
+        self.addCleanup(self.root.destroy)
+        handlers_before = list(logging.getLogger().handlers)
+        self.addCleanup(lambda: logging.getLogger().handlers.__setitem__(slice(None), handlers_before))
+
+        self.port = FakeSerial()
+        self.port.mem[:len(EXAMPLE2.read_bytes())] = EXAMPLE2.read_bytes()
+        self.opens = 0
+
+        def open_port(*_args: Any, **_kwargs: Any) -> FakeSerial:
+            self.opens += 1
+            self.port.closed = False
+            return self.port
+
+        for patcher in [mock.patch.object(connection.serial, 'serial_for_url', side_effect=open_port),
+                        mock.patch.object(connection, 'BOOT_TIMEOUT_S', 0.3)]:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.gui = gui.SoundplayGui(self.root)
+        self.gui.select_port('/dev/fake')
+
+    def test_read_info_after_power_off(self) -> None:
+        """Read info, board turned off, Read info fails with error and closes port, retry reopens"""
+        self.gui._on_read_info()  # pylint: disable=protected-access
+        self.assertEqual(len(self.gui._uploader.memory.tracks), 7)  # pylint: disable=protected-access
+        self.assertEqual(self.opens, 1)
+
+        self.port.power_off()
+        with mock.patch.object(gui.messagebox, 'showerror') as showerror:
+            self.gui._on_read_info()  # pylint: disable=protected-access
+        showerror.assert_called_once()
+        self.assertEqual(showerror.call_args.args[0], 'Read info failed')
+        self.assertIn('not responding', showerror.call_args.args[1])
+        self.assertTrue(self.port.closed)
+        self.assertIsNone(self.gui._conn)  # pylint: disable=protected-access
+        # Buffer is unchanged
+        self.assertEqual(len(self.gui._uploader.memory.tracks), 7)  # pylint: disable=protected-access
+
+        # Retry: port is reopened, board is power-cycled by enter_loader, and works again
+        self.gui._on_read_info()  # pylint: disable=protected-access
+        self.assertEqual(self.opens, 2)
+        self.assertFalse(self.port.closed)
+        self.assertEqual(len(self.gui._uploader.memory.tracks), 7)  # pylint: disable=protected-access
+
+    def test_board_never_boots(self) -> None:
+        """Board does not answer after power cycle: error, port closed, and next attempt reopens it"""
+        with mock.patch.object(self.port, 'setDTR'), \
+                mock.patch.object(gui.messagebox, 'showerror') as showerror:
+            self.port.power_off()
+            self.gui._on_read_info()  # pylint: disable=protected-access
+            self.gui._on_read_info()  # pylint: disable=protected-access
+        self.assertEqual(showerror.call_count, 2)
+        self.assertIn('did not respond', showerror.call_args.args[1])
+        self.assertEqual(self.opens, 2)
+        self.assertTrue(self.port.closed)
+
+        # Board fixed
+        self.gui._on_read_info()  # pylint: disable=protected-access
+        self.assertEqual(len(self.gui._uploader.memory.tracks), 7)  # pylint: disable=protected-access
+
+    def test_upload_after_power_off(self) -> None:
+        self.gui._on_read_info()  # pylint: disable=protected-access
+        self.gui.select_port('/dev/fake')
+        self.gui._uploader.set_triggers(0, ())  # pylint: disable=protected-access
+        self.port.power_off()
+        with mock.patch.object(gui.messagebox, 'showerror') as showerror:
+            self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertEqual(showerror.call_args.args[0], 'Upload failed')
+        self.assertIsNone(self.gui._conn)  # pylint: disable=protected-access
+
+        # Retry works; board header was not changed, so it passes the board check
+        self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertEqual(MemoryContents.from_header(bytes(self.port.mem)).tracks[0].triggers, ())
+
+    def test_board_changed_keeps_connection(self) -> None:
+        """Board swap is not a communication error, so port stays open"""
+        self.gui._on_read_info()  # pylint: disable=protected-access
+        self.port.mem[:len(EXAMPLE1.read_bytes())] = EXAMPLE1.read_bytes()
+        with mock.patch.object(gui.messagebox, 'showerror') as showerror:
+            self.gui._on_upload()  # pylint: disable=protected-access
+        self.assertIn('Board contents changed', showerror.call_args.args[1])
+        self.assertIsNotNone(self.gui._conn)  # pylint: disable=protected-access
+        self.assertEqual(self.opens, 1)
 
 
 if __name__ == '__main__':

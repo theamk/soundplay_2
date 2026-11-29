@@ -20,9 +20,11 @@ EEPRPOM bytes - see memory.py for this.
 The protocol is defined in firmware/src/serial_port.c
 """
 
+from collections.abc import Iterator
 from typing import Optional, Tuple, Dict
 import argparse
 import binascii
+import contextlib
 import dataclasses
 import glob
 import json
@@ -42,6 +44,11 @@ PORTS = [
 ]
 
 BAUDRATE = 115200
+
+# How long to wait for the board to boot after power cycle
+BOOT_TIMEOUT_S = 3.0
+# How long to wait for a command response
+COMMAND_TIMEOUT_S = 3.0
 
 BOOT_TOKEN_RE = re.compile(r'\[\[theamk-soundplay2-ready ([^\]\n]+)]]\n')
 UNLOCK_TOKEN = '\nUNLOCK!'
@@ -65,6 +72,11 @@ CMD_ERASE = 0x12
 CMD_READ_MEM = 0x20
 CMD_CALC_CRC = 0x30
 CMD_CALC_CRC_INC = 0x32
+
+CMD_NAMES = {
+    CMD_PING: 'PING', CMD_QUIT: 'QUIT', CMD_WRITE_MEM: 'WRITE_MEM', CMD_WRITE_END: 'WRITE_END', CMD_ERASE: 'ERASE',
+    CMD_READ_MEM: 'READ_MEM', CMD_CALC_CRC: 'CALC_CRC', CMD_CALC_CRC_INC: 'CALC_CRC_INC',
+}
 
 def crc16_mcrf(byte_list: bytes, start: int=0xFFFF) -> int:
     """Calculate CRC-16/MCRF4XX on https://crccalc.com/)
@@ -92,6 +104,15 @@ class BoardProps:
     proto_version: str
     sw_version: str
     others: Dict[str, str]
+
+
+@contextlib.contextmanager
+def _serial_errors() -> Iterator[None]:
+    """Convert serial port errors (e.g. USB adapter unplugged) to BoardError"""
+    try:
+        yield
+    except (serial.SerialException, OSError) as err:
+        raise BoardError(f'Serial port error: {err}') from err
 
 
 class BoardConnection:
@@ -122,7 +143,7 @@ class BoardConnection:
         """Send (command, size, offs) command to device.
         Returns (err, value) pair, where "err" is None if no error
         """
-        self._st.timeout = 3
+        self._st.timeout = COMMAND_TIMEOUT_S
 
         b = struct.pack('<BBHI', 0xC7, command, size, offset)
         b += struct.pack('<H', crc16_mcrf(b))
@@ -134,9 +155,9 @@ class BoardConnection:
         self.logger.debug('TX command: (0x%X, 0x%X, 0x%X): %s%s' % (
             command, size, offset, b_text,
             f' + {len(extra_data)} bytes of extra_data' if extra_data else ''))
-        self._st.write(b)
-
-        resp = self._st.read(6)
+        with _serial_errors():
+            self._st.write(b)
+            resp = self._st.read(6)
         resp_text = binascii.b2a_hex(resp, sep=' ').decode()
         if len(resp) < 6:
             self.logger.debug(f'RX response: timeout, {resp_text}')
@@ -160,27 +181,44 @@ class BoardConnection:
 
     def send_command(self, command: int, size: int = 0, offset: int = 0, *,
                      extra_data: Optional[bytes]=None, no_retry: bool = False) -> int:
-        """Send command, retrying as needed, raising exception on failure
+        """Send command, raising BoardError on failure.
         Return response value"""
-        while True:
-            err, val = self._send_command_nofail(command, size=size, offset=offset, extra_data=extra_data)
-            if not err:
-                return val
+        err, val = self._send_command_nofail(command, size=size, offset=offset, extra_data=extra_data)
+        if not err:
+            return val
 
-            if not no_retry:
-                # Flush buffer, ensure conneciton is in the good state
+        cmd_name = CMD_NAMES.get(command, f'0x{command:X}')
+        if err == 'RX-TIMEOUT' and val == 0:
+            # Not a single byte back: board is gone (powered off, disconnected), no point in recovery.
+            raise BoardError(
+                f'Board is not responding (no answer to {cmd_name} command in {COMMAND_TIMEOUT_S} sec), '
+                'is it connected and powered?')
+
+        message = f'Error from {cmd_name} command (size 0x{size:X}, offset 0x{offset:X}): {err} (0x{val:X})'
+        if not no_retry:
+            # Flush buffer, ensure connection is in the good state for the next command.
+            # TODO: retry the command itself
+            try:
                 self._ensure_stream_empty()
-                self.ping(no_retry=True)
+            except BoardError as recover_err:
+                # E.g. board sent error while losing power; the second part is more useful to the user.
+                raise BoardError(f'{message}. After that: {recover_err}') from None
 
-                # TODO handle retry here, then "continue"
+        raise BoardError(message)
 
-            raise Exception(
-                f'Remote error from command (0x{command:X}, 0x{size:X}, 0x{offset:X}): {err} (0x{val:X})')
+    def close(self) -> None:
+        """Close serial port. Object cannot be used after that."""
+        with contextlib.suppress(Exception):
+            self._st.close()
 
     def enter_loader(self) -> None:
         """Reboot device and enter programming mode.
-        Sets self.props, raises on exception
+        Sets self.props, raises BoardError on failure
         """
+        with _serial_errors():
+            self._enter_loader()
+
+    def _enter_loader(self) -> None:
         logger = self.logger.getChild('unlock')
 
         # setDTR(1) is optional, Linux does this by default on port open
@@ -192,9 +230,14 @@ class BoardConnection:
 
         self._st.timeout = 0.5
 
+        deadline = time.monotonic() + BOOT_TIMEOUT_S
         while True:
             line = self._st.readline().decode('latin1')
             if line == '':
+                if time.monotonic() > deadline:
+                    raise BoardError(
+                        f'Board did not respond in {BOOT_TIMEOUT_S} sec after power cycle, '
+                        'is it connected and powered?')
                 continue  # timeout
 
             if mm := BOOT_TOKEN_RE.match(line):
@@ -248,12 +291,16 @@ class BoardConnection:
     def _ensure_stream_empty(self) -> None:
         """Ensure stream is empty - should be called after any error to make sure there is no data left"""
         self._st.timeout = 0.1
-        while True:
-            resp = self._st.read(64)
-            if not resp:
-                break
-            self.logger.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
-        self.ping()
+        with _serial_errors():
+            for _ in range(100):
+                resp = self._st.read(64)
+                if not resp:
+                    break
+                self.logger.warning('Unexpected data: ' + binascii.b2a_hex(resp, sep=' ').decode())
+            else:
+                raise BoardError('Board keeps sending unexpected data')
+        # Must not retry: this is called from retry path, retrying would recurse.
+        self.ping(no_retry=True)
 
     def ping(self, *, no_retry: bool = False) -> None:
         """Send no-op packet, get response back.
@@ -262,7 +309,7 @@ class BoardConnection:
         self.logger.debug(f'Pinging device with 0x{random_echo:04X}')
         value = self.send_command(CMD_PING, random_echo, no_retry=no_retry)
         if value != random_echo:
-            raise Exception(f'Ping failed, sent 0x{random_echo:0x4X}, got 0x{value:04X}')
+            raise BoardError(f'Ping failed, sent 0x{random_echo:04X}, got 0x{value:04X}')
 
     def quit(self) -> None:
         """Quit bootloader, do normal boot (start playing sounds)"""
@@ -279,19 +326,23 @@ class BoardConnection:
 
         while len(resp) < (size + 2):
             to_read = min(2048, size + 2 - len(resp))
-            block = self._st.read(to_read)
+            with _serial_errors():
+                block = self._st.read(to_read)
             self.logger.debug(f'download got block, {to_read=}, len={len(block)}, prev={len(resp)}')
             if not block:
-                raise Exception(f'read_data response: timeout, {offset=}, {size=}, so_far={len(resp)}')
+                raise BoardError(f'read_data response: timeout, {offset=}, {size=}, so_far={len(resp)}')
             resp += block
 
         crc, = struct.unpack('<H', resp[-2:])
         crc_calc = crc16_mcrf(resp[:-2])
         if crc != crc_calc:
-            self._ensure_stream_empty()
+            try:
+                self._ensure_stream_empty()
+            except BoardError as recover_err:
+                self.logger.warning(f'Could not recover after error: {recover_err}')
             # TODO should retry here
             resp_text = '(%d)%s' % (len(resp), binascii.b2a_hex(resp[:8], sep=':').decode())
-            raise Exception(f'read data bad crc: {size=}, {crc:04X}!={crc_calc:04X}, {resp_text}')
+            raise BoardError(f'read data bad crc: {size=}, {crc:04X}!={crc_calc:04X}, {resp_text}')
         return resp[:-2]
 
 
@@ -323,7 +374,7 @@ class BoardConnection:
             crc = self.remote_crc_calc(size=size, offset=offset)
             if file_crc != crc:
                 self.logger.info(f'Calculated local CRC of downloaded data: MISMATCH, 0x{file_crc:04X} != 0x{crc:04X}')
-                raise Exception('CRC mismatch after download_raw')
+                raise BoardError('CRC mismatch after download_raw')
         return data
 
     def remote_crc_calc(self, size: int, offset: int, *, expect_empty: bool=False) -> int:
