@@ -113,7 +113,8 @@ INTERRUPT(Timer0_Routine, EXTI_VectTimer0)
 void maybe_reload_buffers() {
   // Load 32-byte chunks one at a time as they become available.
   // Keep buff_chunk_ready ahead of buff_chunk_playing to ensure data is available.
-  while ((uint8_t)buff_chunk_ready < (uint8_t)(buff_chunk_playing + NUM_CHUNKS)) {
+  // Both counters wrap at 256 (every 8KB of data, ~1 sec), so compare their difference, not values.
+  while ((uint8_t)(buff_chunk_ready - buff_chunk_playing) < NUM_CHUNKS) {
     uint8_t chunk_idx = buff_chunk_ready % NUM_CHUNKS;
     uint16_t chunk_offset = chunk_idx * CHUNK_SIZE;
     EEPROM_read(track_read_pos, &buffer[chunk_offset], CHUNK_SIZE);
