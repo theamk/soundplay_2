@@ -120,6 +120,37 @@ def track_details(track: MemoryTrackEntry) -> str:
     return f"{track.duration_s:.2f}s, {track.compression.name}, {triggers}"
 
 
+# Assumed EEPROM size until it is read from the board
+DEFAULT_EEPROM_SIZE_KB = 256
+
+# Space usage bar colors: header, then tracks (cycled)
+USAGE_HEADER_COLOR = "gray55"
+USAGE_TRACK_COLORS = ("#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#b07aa1",
+                      "#76b7b2", "#edc948", "#9c755f", "#ff9da7", "#86bc86")
+USAGE_FREE_COLOR = "white"
+
+
+def usage_segments(memory: MemoryContents) -> list[tuple[int, int, str]]:
+    """Used parts of EEPROM as (start, end, color), in bytes: header, then tracks (with padding)."""
+    segments = [(0, memory.header_len(), USAGE_HEADER_COLOR)]
+    for idx, track in enumerate(memory.tracks):
+        color = USAGE_TRACK_COLORS[idx % len(USAGE_TRACK_COLORS)]
+        segments.append((track.start, track.start + track.size_with_padding(), color))
+    return segments
+
+
+def usage_text(memory: MemoryContents, eeprom_size_kb: int) -> tuple[str, bool]:
+    """Space usage summary, e.g. "5/256 KB used (31 sec available)"; and whether contents fit at all."""
+    used = memory.used_bytes()
+    total = eeprom_size_kb * 1024
+    used_kb = (used + 1023) // 1024
+    if used > total:
+        return f"{used_kb}/{eeprom_size_kb} KB used (does not fit!)", False
+    # New tracks are added after the last one, so space in holes (from removed tracks) is not counted
+    available_s = int(audio.calculate_duration_s(total - used, audio.Compression.RAW8U))
+    return f"{used_kb}/{eeprom_size_kb} KB used ({available_s} sec available)", True
+
+
 class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
     """Main GUI window for uploader operations."""
 
@@ -138,6 +169,9 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._tree_items: dict[str, tuple[int, int | None]] = {}
         # Set when buffer has data that is neither saved to a file nor uploaded to the board.
         self._unsaved = False
+        # EEPROM size of the board, updated every time we connect
+        self._eeprom_size_kb = DEFAULT_EEPROM_SIZE_KB
+        self.usage_text = ""  # Text shown over space usage bar
 
         self._build_layout()
         self._apply_min_window_size()
@@ -215,6 +249,13 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         # Editing buttons below the tree: "Add File" on the left, the rest right-aligned.
         edit_bar = ttk.Frame(middle)
         edit_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(4, 4))
+
+        # Space usage bar, right below the tree (packed after edit_bar, so it is above it).
+        # Whole width is the whole EEPROM.
+        self.usage_canvas = tk.Canvas(middle, height=22, background=USAGE_FREE_COLOR,
+                                      highlightthickness=1, highlightbackground="gray60")
+        self.usage_canvas.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=(4, 0))
+        self.usage_canvas.bind("<Configure>", lambda _event: self._draw_usage())
         ttk.Button(edit_bar, text="Add File", command=self._on_add_file).pack(side=tk.LEFT)
         ttk.Button(edit_bar, text="Record File", command=self._on_record_file).pack(side=tk.LEFT, padx=(6, 0))
         self.unsaved_label = ttk.Label(edit_bar, text="", foreground="red")
@@ -302,7 +343,39 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
         self._conn = conn
         self._conn_port = selected_port
         self._uploader_raw_file = None
+        if conn.props is not None and conn.props.eeprom_size_kb:
+            self._eeprom_size_kb = conn.props.eeprom_size_kb
+            self._draw_usage()
         return self._conn
+
+    @property
+    def eeprom_size_kb(self) -> int:
+        return self._eeprom_size_kb
+
+    def _draw_usage(self) -> None:
+        """Redraw space usage bar for current contents"""
+        canvas = self.usage_canvas
+        canvas.delete("all")
+        memory = self._uploader.memory
+        text, fits = usage_text(memory, self._eeprom_size_kb)
+        self.usage_text = text
+        width = canvas.winfo_width()
+        height = canvas.winfo_height()
+        if width <= 1:
+            return  # Not shown yet; will be redrawn on <Configure>
+        total = self._eeprom_size_kb * 1024
+        for start, end, color in usage_segments(memory):
+            x0 = min(width, start * width // total)
+            # At least 1 pixel, so small tracks are still visible
+            x1 = min(width, max(x0 + 1, end * width // total))
+            if x0 < width:
+                canvas.create_rectangle(x0, 0, x1, height, fill=color, width=0)
+
+        label = canvas.create_text(width // 2, height // 2, text=text, fill="black" if fits else "red")
+        x0, y0, x1, y1 = canvas.bbox(label)
+        # White box under the text, so it is readable over any color
+        box = canvas.create_rectangle(x0 - 6, y0, x1 + 6, y1, fill="white", outline="gray60")
+        canvas.tag_lower(box, label)
 
     def _board_failed(self, title: str, err: BoardError | FileFormatError) -> None:
         """Report failed operation. On communication errors, close the port, so next attempt reopens it."""
@@ -355,12 +428,13 @@ class SoundplayGui:  # pylint: disable=too-few-public-methods,too-many-instance-
             self.tree.see(item_id)
             self.tree.selection_set(item_id)
             self.tree.focus(item_id)
+        self._draw_usage()
 
     def _populate_demo_tree(self) -> None:
         """Initial placeholder content until real memory contents are loaded."""
         self.tree.delete(*self.tree.get_children())
         self._tree_items.clear()
-        node = self.tree.insert("", tk.END, text="No tracks loaded", values=("Use Read info or load sp2mem",))
+        node = self.tree.insert("", tk.END, text="No tracks loaded", values=("Use Read info or Load",))
         self.tree.insert(node, tk.END, text="Trigger", values=("-",))
 
     def _on_tree_select(self, _event: object) -> None:

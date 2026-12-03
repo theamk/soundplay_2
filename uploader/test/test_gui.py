@@ -33,7 +33,7 @@ from typing import Any, Optional
 import unittest
 from unittest import mock
 
-from soundplay_2 import connection, gui
+from soundplay_2 import audio, connection, gui
 from soundplay_2.memory import MemoryContents, Trigger
 from test.fake_board import FakeBoard
 from test.fake_serial import FakeSerial
@@ -508,6 +508,42 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
             time.sleep(0.02)
         self.assertIn('From thread', self.gui.log_text.get('1.0', 'end'))
 
+    def test_usage_eeprom_size(self) -> None:
+        """256KB assumed until board is read; then board's size is used"""
+        self.assertEqual(self.gui.eeprom_size_kb, 256)
+        self.assertEqual(self.gui.usage_text, '57/256 KB used (25 sec available)')
+        self.board.load(EXAMPLE2.read_bytes())  # FakeBoard has 128KB
+        self.gui.read_info()
+        self.assertEqual(self.gui.eeprom_size_kb, 128)
+        self.assertEqual(self.gui.usage_text, '57/128 KB used (9 sec available)')
+        # Size is kept after board is disconnected
+        self.gui.load_sp2mem(str(EXAMPLE1))
+        self.assertEqual(self.gui.eeprom_size_kb, 128)
+
+    def test_usage_updated_on_edits(self) -> None:
+        with self.dialog('askyesno', return_value=True):
+            self.select(6)
+            self.gui._on_remove()  # pylint: disable=protected-access
+        self.assertEqual(self.gui.usage_text, '49/256 KB used (26 sec available)')
+
+    def test_usage_bar_drawn(self) -> None:
+        """Bar has one rectangle per header/track, scaled to EEPROM size, plus text over white box"""
+        self.root.deiconify()
+        self.root.geometry('900x700')
+        self.root.update()
+        canvas = self.gui.usage_canvas
+        width = canvas.winfo_width()
+        fills = [(canvas.type(item), canvas.itemcget(item, 'fill')) for item in canvas.find_all()]
+        rects = [canvas.coords(item) for item in canvas.find_all() if canvas.type(item) == 'rectangle']
+        self.assertEqual([f for t, f in fills if t == 'rectangle'][:8],
+                         [gui.USAGE_HEADER_COLOR] + list(gui.USAGE_TRACK_COLORS[:7]))
+        # Last track ends at 57600 bytes of 256KB
+        self.assertAlmostEqual(rects[7][2], 57600 * width // (256 * 1024), delta=1)
+        # Text is on top of white box
+        self.assertEqual([t for t, _ in fills][-2:], ['rectangle', 'text'])
+        self.assertEqual(fills[-2][1], 'white')
+        self.assertEqual(canvas.itemcget(canvas.find_all()[-1], 'text'), '57/256 KB used (25 sec available)')
+
     def test_unsaved_initial(self) -> None:
         # Loading a file into empty buffer is not an unsaved change
         self.assertFalse(self.unsaved)
@@ -832,6 +868,35 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
         self.assertEqual(out.read_bytes()[256:], EXAMPLE2.read_bytes()[256:])
         self.assertFalse(self.unsaved)
 
+
+
+class TestUsage(unittest.TestCase):
+    """Space usage calculations (no display needed)"""
+
+    def test_text(self) -> None:
+        example2 = MemoryContents.from_raw(EXAMPLE2.read_bytes())
+        self.assertEqual(gui.usage_text(example2, 256), ('57/256 KB used (25 sec available)', True))
+        self.assertEqual(gui.usage_text(MemoryContents(), 256), ('1/256 KB used (32 sec available)', True))
+        self.assertEqual(gui.usage_text(example2, 32), ('57/32 KB used (does not fit!)', False))
+        # Slightly too big (57600 bytes > 56KB)
+        self.assertEqual(gui.usage_text(example2, 57600 // 1024 + 0), ('57/56 KB used (does not fit!)', False))
+
+    def test_segments(self) -> None:
+        mem = MemoryContents.from_raw(EXAMPLE2.read_bytes())
+        segments = gui.usage_segments(mem)
+        self.assertEqual(segments[0], (0, 256, gui.USAGE_HEADER_COLOR))
+        self.assertEqual(segments[1], (256, 256 + 8192, gui.USAGE_TRACK_COLORS[0]))
+        self.assertEqual(len(segments), 8)
+        # Holes from removed tracks are not covered by any segment
+        removed = mem.without_track(1)
+        self.assertEqual([(s, e) for s, e, _ in gui.usage_segments(removed)][1:3],
+                         [(256, 8448), (16640, 24832)])
+        # Colors repeat for many tracks
+        many = MemoryContents()
+        for i in range(12):
+            many, _ = many.with_track(audio.AudioFile(f't{i}', b'\x80' * 10, audio.Compression.RAW8U))
+        colors = [c for _, _, c in gui.usage_segments(many)][1:]
+        self.assertEqual(colors[len(gui.USAGE_TRACK_COLORS)], gui.USAGE_TRACK_COLORS[0])
 
 
 class TestGuiBoardFailure(unittest.TestCase):

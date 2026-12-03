@@ -361,6 +361,10 @@ class MemoryContents:
             return HEADER_MIN_LEN
         return HEADER_MAX_LEN
 
+    def header_len(self) -> int:
+        """Size of the header (256 or 512 bytes)"""
+        return self._header_len_from_tracks(list(self.tracks))
+
     def used_bytes(self) -> int:
         """Return total used bytes including header and padded track payloads."""
         if not self.tracks:
