@@ -197,6 +197,12 @@ Major change with new focus - general "sound FX" device
   Will blue-wire it to pin 20, P1.1
 - Need to rename AUX\_EN -> AUX\_OUT in schematics
 - There is a bit of click when powering up, even when volume pot is low
+  - Claude:
+    - Main cause: C6 is too large
+    - The 8002A has the same pinout and topology as TI's LM4871, and that datasheet describes this exact effect. Coming out of shutdown, the outputs and the input network ramp up to ½ V<sub>DD</sub>. The input coupling capacitor (C<sub>i</sub>, which is your C6) has to charge to that level, and the charge comes from the output through the feedback resistor. That's what gives the pop, and the bigger C<sub>i</sub>, the bigger the pop. The datasheet's recommendation is C<sub>B</sub> (your C4) = 1 µF with C<sub>i</sub> = 0.1–0.39 µF for "virtually clickless and popless" operation. Your C4 matches, but C6 is 1 µF, 2.5–10× too big.
+    - C6 is also larger than the audio needs. With R5 it gives the 7.96 Hz high-pass noted on the schematic, but the datasheet points out that small speakers "have little ability to reproduce signals below 100Hz to 150Hz", and your 20–30 mm speakers certainly can't.
+    - Suggested change: make C6 0.1 µF (high-pass at 80 Hz) or 0.22 µF (36 Hz). If any click remains, you could also raise C4 to 2.2 µF: the amplifier then ramps up more slowly and more quietly, at the cost of a slower turn-on.
 - The lower frequency (~200Hz) are attenuated. Is this my speaker or amplifier?
   - `../uploader/sp2_uploader.py sine:200,1 sine:400,1 sine:600,1 sine:800,1 sine:1200,1 sine:1600,1 sine:1800,1`
   - hm, `./sp2_audio.py --play sine:200,1` is pretty inaudible too, so maybe it's not hardware?
+  - update: after audio stack rewrite, the sp2_audio command above sounds pretty loud, need to re-test
