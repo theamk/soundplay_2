@@ -22,6 +22,7 @@ void aux_enable(uint8_t enable);
 #define LED       P12
 #define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP)
 #define CHIP_MAGIC  0xF737
+#define HW_VERSION  "rev1"   // Reported in boot message
 #define I2C_HW_PINS_INIT() \
   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); /* SDA P14 */ \
   GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); /* SCL P15*/
@@ -41,6 +42,7 @@ void aux_enable(uint8_t enable);
 #  define LED       P14
 #  define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_Output_PP)
 #  define CHIP_MAGIC  0xF847
+#  define HW_VERSION  "rev1-k17t"   // Reported in boot message
 
 #define I2C_SDA   P16
 #define I2C_SCL   P17
@@ -86,6 +88,7 @@ void aux_enable(uint8_t enable);
 #define LED       P12
 #define LED_INIT()   GPIO_P1_SetMode(GPIO_Pin_2, GPIO_Mode_Output_PP)
 #define CHIP_MAGIC  0xF737
+#define HW_VERSION  "rev2"   // Reported in boot message
 #define I2C_HW_PINS_INIT() \
   GPIO_P1_SetMode(GPIO_Pin_4, GPIO_Mode_InOut_QBD); /* SDA */ \
   GPIO_P1_SetMode(GPIO_Pin_5, GPIO_Mode_Output_PP); /* SCL */

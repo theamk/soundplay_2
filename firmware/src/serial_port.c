@@ -209,7 +209,7 @@ void MaybeCheckUpload() {
 #ifdef RATE_2X
                  " pwm=128"
 #endif
-                 " version=" MAJOR_VERSION " git=" GIT_VERSION
+                 " version=" MAJOR_VERSION " hw_version=" HW_VERSION " git=" GIT_VERSION
                  " git_ts=" GIT_COMMIT_TIME "]]\n");
   if (!check_for_unlock_with_timeout()) {
     return;
