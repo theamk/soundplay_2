@@ -34,13 +34,17 @@ make tests
   run `xvfb-run -a make tests`.
 
 The tests need `sample-data/example1.sp2mem` and `sample-data/example2.sp2mem`. Both contain the
-same 7 sine tracks; example1 uses default triggers, example2 is made from it with:
+same 7 sine tracks; example1 uses default triggers (POWER_UP, FALL_A..FALL_D, EVENT_1, EVENT_2),
+example2 is made from it with:
 
 ```bash
 ./sp2_uploader.py --none -R ../sample-data/example1.sp2mem \
     -t '1=FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE' \
     -t '2=FALL_B,INTERRUPTABLE,AUX_OUT=BLINK' \
     -t '3=FALL_C,AUX_OUT=PULSE_ONCE' \
+    -t '4=FALL_D' \
     -t '5=EVENT_1 FALL_D,REPEAT=FOREVER,PAUSE=S_1_0' \
+    -t '6=EVENT_2' \
+    -t '7=EVENT_3' \
     --write-mem ../sample-data/example2.sp2mem
 ```

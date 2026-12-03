@@ -158,7 +158,7 @@ class TestUploader(unittest.TestCase):
         self.uploader.read_mem(str(EXAMPLE1))
         new = Trigger.from_string('RAISE_B,REPEAT=X2')
         self.uploader.add_trigger(1, new)
-        self.assertEqual(self.uploader.memory.tracks[1].triggers, (Trigger.from_string('FALL_B'), new))
+        self.assertEqual(self.uploader.memory.tracks[1].triggers, (Trigger.from_string('FALL_A'), new))
         self.uploader.replace_trigger(1, 0, Trigger.from_string('EVENT_7'))
         self.assertEqual([str(t) for t in self.uploader.memory.tracks[1].triggers], ['EVENT_7', 'RAISE_B,REPEAT=X2'])
         self.assertTrue(self.uploader.need_update)
@@ -192,7 +192,8 @@ class TestUploaderMain(unittest.TestCase):
     def test_read_mem_with_changes(self) -> None:
         self.run_main('-R', str(EXAMPLE1), '-t', '1=FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE',
                       '-t', '2=FALL_B,INTERRUPTABLE,AUX_OUT=BLINK', '-t', '3=FALL_C,AUX_OUT=PULSE_ONCE',
-                      '-t', '5=EVENT_1', '-t', '5=FALL_D,REPEAT=FOREVER,PAUSE=S_1_0')
+                      '-t', '4=FALL_D', '-t', '5=EVENT_1', '-t', '5=FALL_D,REPEAT=FOREVER,PAUSE=S_1_0',
+                      '-t', '6=EVENT_2', '-t', '7=EVENT_3')
         data = EXAMPLE2.read_bytes()
         self.assertEqual(bytes(self.board.mem[:len(data)]), data)
 

@@ -181,8 +181,8 @@ class TestTriggerSettings(unittest.TestCase):
             field.put(0, 4)
 
     def test_default_trigger(self) -> None:
-        self.assertEqual([str(memory.default_trigger(i)) for i in [0, 3, 4, 10, 11]],
-                         ['FALL_A', 'FALL_D', 'EVENT_1', 'EVENT_7', 'EVENT_1'])
+        self.assertEqual([str(memory.default_trigger(i)) for i in [0, 1, 4, 5, 11, 12]],
+                         ['POWER_UP', 'FALL_A', 'FALL_D', 'EVENT_1', 'EVENT_7', 'EVENT_1'])
 
 
 class TestMemoryTrackEntry(unittest.TestCase):
@@ -269,9 +269,9 @@ class TestMemoryContentsBuild(unittest.TestCase):
             mem, _ = mem.with_track(make_audio(f't{i}', 1))
         actual = [str(t) for track in mem.tracks for t in track.triggers]
         self.assertEqual(actual, [
-            'FALL_A', 'FALL_B', 'FALL_C', 'FALL_D',
+            'POWER_UP', 'FALL_A', 'FALL_B', 'FALL_C', 'FALL_D',
             'EVENT_1', 'EVENT_2', 'EVENT_3', 'EVENT_4', 'EVENT_5', 'EVENT_6', 'EVENT_7',
-            'EVENT_1', 'EVENT_2',
+            'EVENT_1',
         ])
 
     def test_explicit_triggers(self) -> None:
@@ -284,7 +284,7 @@ class TestMemoryContentsBuild(unittest.TestCase):
         self.assertEqual(mem.tracks[0].triggers, ())
         # Next track still gets default trigger for its position
         mem, _ = mem.with_track(make_audio('two', 10))
-        self.assertEqual(mem.tracks[1].triggers, (Trigger(FALL_B),))
+        self.assertEqual(mem.tracks[1].triggers, (Trigger(FALL_A),))
 
     def test_with_track_header_too_large(self) -> None:
         mem = MemoryContents()
@@ -307,7 +307,7 @@ class TestMemoryContentsBuild(unittest.TestCase):
         self.assertTrue(modified)
         self.assertEqual(mem2.tracks[1].triggers, new_triggers)
         self.assertEqual(mem2.tracks[0], old_track0)
-        self.assertEqual(mem.tracks[1].triggers, (Trigger(FALL_B),))
+        self.assertEqual(mem.tracks[1].triggers, (Trigger(FALL_A),))
 
         mem3, modified = mem2.with_track_triggers(1, list(new_triggers))
         self.assertFalse(modified)
@@ -627,7 +627,7 @@ class TestSampleFiles(unittest.TestCase):
     NAMES = ['sine:200,1', 'sine:400,1', 'sine:600,1', 'sine:800,1', 'sine:1200,1', 'sine:1600,1', 'sine:1800,1']
     TRIGGERS = {
         'example1': [
-            ['FALL_A'], ['FALL_B'], ['FALL_C'], ['FALL_D'], ['EVENT_1'], ['EVENT_2'], ['EVENT_3'],
+            ['POWER_UP'], ['FALL_A'], ['FALL_B'], ['FALL_C'], ['FALL_D'], ['EVENT_1'], ['EVENT_2'],
         ],
         'example2': [
             ['FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE'],

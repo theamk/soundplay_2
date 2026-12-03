@@ -39,7 +39,10 @@ EXAMPLE2_TRIGGER_ARGS = [
     '-t', '1=FALL_A,REPEAT=X2,PAUSE=S_0_5,AUX_OUT=PULSE_ONCE',
     '-t', '2=FALL_B,INTERRUPTABLE,AUX_OUT=BLINK',
     '-t', '3=FALL_C,AUX_OUT=PULSE_ONCE',
+    '-t', '4=FALL_D',
     '-t', '5=EVENT_1 FALL_D,REPEAT=FOREVER,PAUSE=S_1_0',
+    '-t', '6=EVENT_2',
+    '-t', '7=EVENT_3',
 ]
 
 
@@ -205,7 +208,7 @@ class TestUploaderCli(unittest.TestCase):
         self.assertEqual(new.tracks[:7], orig.tracks)
         track = new.tracks[7]
         self.assertEqual((track.name, track.start, track.size), ('sine:440,0.5', len(orig_data), 4000))
-        self.assertEqual([str(t) for t in track.triggers], ['EVENT_4'])
+        self.assertEqual([str(t) for t in track.triggers], ['EVENT_3'])
         # Existing track data is unchanged, only header is updated
         self.assertEqual(new_data[256:len(orig_data)], orig_data[256:])
 
@@ -214,7 +217,7 @@ class TestUploaderCli(unittest.TestCase):
         self.run_uploader('-R', str(EXAMPLE1), 'sine:440,0.5', '--write-mem', 'out.sp2mem')
         new = MemoryContents.from_raw((self.tmp / 'out.sp2mem').read_bytes())
         self.assertEqual([(t.name, t.start, t.size) for t in new.tracks], [('sine:440,0.5', 256, 4000)])
-        self.assertEqual([str(t) for t in new.tracks[0].triggers], ['FALL_A'])
+        self.assertEqual([str(t) for t in new.tracks[0].triggers], ['POWER_UP'])
 
     def test_invalid_trigger_arg(self) -> None:
         result = self.run_uploader('-R', str(EXAMPLE1), '-t', '1=BOGUS', '--write-mem', 'out.sp2mem', returncode=2)
@@ -244,7 +247,7 @@ class TestUploaderCli(unittest.TestCase):
                           '--write-mem', 'out.sp2mem')
         new = MemoryContents.from_raw((self.tmp / 'out.sp2mem').read_bytes())
         self.assertEqual([[str(t) for t in track.triggers] for track in new.tracks[:4]],
-                         [['FALL_B', 'EVENT_1,REPEAT=X2', 'EVENT_2'], [], ['FALL_A'], ['FALL_D']])
+                         [['FALL_B', 'EVENT_1,REPEAT=X2', 'EVENT_2'], [], ['FALL_A'], ['FALL_C']])
 
     def test_trigger_for_appended_track(self) -> None:
         self.run_uploader('-R', str(EXAMPLE1), '--append', 'sine:440', '-t', '8=FALL_A,REPEAT=X5',

@@ -259,7 +259,7 @@ class TestGuiEditing(unittest.TestCase):  # pylint: disable=too-many-public-meth
                 with self.ask_trigger(new) as ask:
                     self.gui._on_add_trigger()  # pylint: disable=protected-access
                 # Dialog starts with default trigger for this track
-                self.assertEqual(ask.call_args.args[2], Trigger.from_string('FALL_C'))
+                self.assertEqual(ask.call_args.args[2], Trigger.from_string('FALL_B'))
                 self.assertEqual(ask.call_args.kwargs['subtitle'], 'New trigger for track 3 (sine:600,1)')
                 self.assertEqual([str(t) for t in self.memory.tracks[2].triggers],
                                  ['FALL_C,AUX_OUT=PULSE_ONCE', 'RAISE_A,AUX_OUT=BLINK'])

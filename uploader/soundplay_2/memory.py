@@ -214,10 +214,13 @@ def _compression_for_track_type(track_type: int) -> audio.Compression:
 
 
 def _default_trigger_event(track_num: int) -> int:
-    # Keep default behavior deterministic for newly added tracks.
-    if track_num in range(4):
-        return RECORD_TRIGGER_MIN + track_num  # A/B/C/D low
-    return 0x49 + ((track_num - 4) % 7)       # event 1..7
+    """Default trigger event for a track at given (0-based) index:
+    POWER_UP, then FALL_A..FALL_D, then EVENT_1..EVENT_7 (repeating)."""
+    if track_num == 0:
+        return 0x48                                # POWER_UP
+    if track_num in range(1, 5):
+        return RECORD_TRIGGER_MIN + track_num - 1  # A/B/C/D low
+    return 0x49 + ((track_num - 5) % 7)            # event 1..7
 
 
 @dataclasses.dataclass(frozen=True)
