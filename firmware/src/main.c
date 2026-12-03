@@ -294,6 +294,7 @@ void main(void)
 
   // If we are here, no need to upload.. Start playback
   PWM_Init();
+  clear_pending_inputs();  // Must be before Timer0_Init(), which enables interrupts
   Timer0_Init();
 
   select_track_for_event(EVENT_POWER_UP);

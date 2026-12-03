@@ -138,6 +138,17 @@ void GPIO_Init() {
   _Interrupt_Init();
 }
 
+void clear_pending_inputs() {
+  // Input interrupts are enabled in GPIO_Init(), but interrupts are globally disabled until Timer0_Init().
+  // Edges seen before that stay latched in interrupt flags and fire as soon as interrupts are enabled.
+  // On rev2, TRIG_D is also the UART RX pin, so every byte received in loader mode (including the QUIT
+  // command which resumes normal operation) is such an edge: it would start FALL_D track right away.
+  IE0 = 0;  // INT0 flag
+  IE1 = 0;  // INT1 flag
+  AUXINTIF &= (uint8_t)~((1 << 4) | (1 << 5) | (1 << 6));  // INT2IF, INT3IF, INT4IF
+  trig_event = 0;
+}
+
 void sleep_until_trig_event() {
   LED = 0;
   EEPROM_Shutdown();

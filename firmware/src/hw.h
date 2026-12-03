@@ -6,6 +6,10 @@ extern volatile uint8_t trig_event;
 // Current value of trigger inputs, bit0=A, bit3=D, etc.. Inverted, so default is 0.
 uint8_t get_trigger_input();
 
+// Forget inputs which happened before normal operation started (e.g. serial traffic in loader mode).
+// Call before enabling interrupts.
+void clear_pending_inputs();
+
 // power-down everything we can and sleep until trig_event becomes non-zero
 void sleep_until_trig_event();
 
